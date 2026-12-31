@@ -88,6 +88,20 @@ test "regression_hgvs_guards_protein_range_and_cyp2d6_2019_scores" {
     assert std.f64.abs(s10_10.activity_score - 0.5) < 1e-9 && s10_10.phenotype == "Intermediate Metabolizer"
 }
 
+test "regression_hgvs_ref_allele_verification_offset_overflow_and_utr" {
+    assert normalize_json("{\"hgvs\":\"g.1T>G\",\"ref_seq\":\"ACGT\"}").contains("\"ok\":false")
+    assert normalize_json("{\"hgvs\":\"g.1A>G\",\"ref_seq\":\"ACGT\"}").contains("\"spdi\":\"NC_SYNTH.1:0:A:G\"")
+    assert normalize_json("{\"hgvs\":\"g.1_3delT\",\"ref_seq\":\"ACGT\"}").contains("\"ok\":false")
+    assert normalize_json("{\"hgvs\":\"g.1_3delACG\",\"ref_seq\":\"ACGT\"}").contains("\"spdi\":\"NC_SYNTH.1:0:ACG:\"")
+    assert normalize_json("{\"hgvs\":\"g.1_2dupTT\",\"ref_seq\":\"ACGT\"}").contains("\"ok\":false")
+    assert normalize_json("{\"hgvs\":\"c.10+9999999999999999999A>G\"}").contains("\"ok\":false")
+    let utr_neg = normalize_json("{\"hgvs\":\"c.-10A>G\"}")
+    assert utr_neg.contains("\"ok\":false") && utr_neg.contains("UTR")
+    let utr_star = normalize_json("{\"hgvs\":\"c.*5del\"}")
+    assert utr_star.contains("\"ok\":false") && utr_star.contains("UTR")
+    assert normalize_json("{\"ref_seq\":\"ATCG\",\"pos0\":0,\"deleted\":\"é\",\"inserted\":\"é\"}").contains("\"ok\":false")
+}
+
 test "verify_property_spdi_normalization_idempotent" {
     let seq = "ACGTGTGTGTAAAACCCCGGGGATATATACGCGCGT"
     verify.property(.{ seed: 202651u64, trials: 200u64, name: "spdi_idempotent" }) { mut t =>

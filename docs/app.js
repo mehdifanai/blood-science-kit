@@ -180,52 +180,52 @@ const TABS = [
       {
         name: "Safe Mission Envelope",
         payload: {
-          lat: 41.258,
-          lon: -95.94,
+          lat: 0.008,
+          lon: 0.01,
           alt_m: 60,
           battery_pct: 65,
-          home: { lat: 41.2565, lon: -95.9345 },
+          home: { lat: 0.0065, lon: 0.0155 },
           inclusion: [
-            { lat: 41.25, lon: -95.95 },
-            { lat: 41.25, lon: -95.925 },
-            { lat: 41.268, lon: -95.925 },
-            { lat: 41.268, lon: -95.95 },
+            { lat: 0.0, lon: 0.0 },
+            { lat: 0.0, lon: 0.025 },
+            { lat: 0.018, lon: 0.025 },
+            { lat: 0.018, lon: 0.0 },
           ],
           exclusions: [[
-            { lat: 41.261, lon: -95.946 },
-            { lat: 41.261, lon: -95.941 },
-            { lat: 41.265, lon: -95.941 },
-            { lat: 41.265, lon: -95.946 },
+            { lat: 0.011, lon: 0.004 },
+            { lat: 0.011, lon: 0.009 },
+            { lat: 0.015, lon: 0.009 },
+            { lat: 0.015, lon: 0.004 },
           ]],
         },
       },
       {
         name: "Exclusion Zone Breach",
         payload: {
-          lat: 41.263,
-          lon: -95.943,
+          lat: 0.013,
+          lon: 0.007,
           alt_m: 60,
           battery_pct: 80,
-          home: { lat: 41.2565, lon: -95.9345 },
+          home: { lat: 0.0065, lon: 0.0155 },
           inclusion: [
-            { lat: 41.25, lon: -95.95 },
-            { lat: 41.25, lon: -95.925 },
-            { lat: 41.268, lon: -95.925 },
-            { lat: 41.268, lon: -95.95 },
+            { lat: 0.0, lon: 0.0 },
+            { lat: 0.0, lon: 0.025 },
+            { lat: 0.018, lon: 0.025 },
+            { lat: 0.018, lon: 0.0 },
           ],
           exclusions: [[
-            { lat: 41.261, lon: -95.946 },
-            { lat: 41.261, lon: -95.941 },
-            { lat: 41.265, lon: -95.941 },
-            { lat: 41.265, lon: -95.946 },
+            { lat: 0.011, lon: 0.004 },
+            { lat: 0.011, lon: 0.009 },
+            { lat: 0.015, lon: 0.009 },
+            { lat: 0.015, lon: 0.004 },
           ]],
         },
       },
       {
         name: "Low RTL Battery Reserve",
         payload: {
-          lat: 41.258,
-          lon: -95.948,
+          lat: 0.008,
+          lon: 0.002,
           alt_m: 110,
           battery_pct: 15,
           reserve_pct: 25,
@@ -338,14 +338,14 @@ function renderGeofenceSvg(inputObj, resultObj) {
   const inc = Array.isArray(inputObj.inclusion) && inputObj.inclusion.length >= 3
     ? inputObj.inclusion
     : [
-        { lat: 41.25, lon: -95.95 },
-        { lat: 41.25, lon: -95.925 },
-        { lat: 41.268, lon: -95.925 },
-        { lat: 41.268, lon: -95.95 },
+        { lat: 0.0, lon: 0.0 },
+        { lat: 0.0, lon: 0.025 },
+        { lat: 0.018, lon: 0.025 },
+        { lat: 0.018, lon: 0.0 },
       ];
   const excs = Array.isArray(inputObj.exclusions) ? inputObj.exclusions : [];
-  const pos = resultObj.position || { lat: inputObj.lat ?? 41.258, lon: inputObj.lon ?? -95.94 };
-  const home = inputObj.home || { lat: 41.2565, lon: -95.9345 };
+  const pos = resultObj.position || { lat: inputObj.lat ?? 0.008, lon: inputObj.lon ?? 0.01 };
+  const home = inputObj.home || { lat: 0.0065, lon: 0.0155 };
 
   const allPts = [...inc, pos, home, ...excs.flat()];
   let minLat = Math.min(...allPts.map((p) => p.lat));
@@ -492,6 +492,7 @@ function runActive() {
   elLatency.textContent = `${(ms * 1000).toFixed(0)} µs (${activeTab.exportName})`;
   elSummary.textContent = "";
   elPreviewWrap.classList.add("hidden");
+  elPreview.textContent = "";
 
   try {
     const parsed = JSON.parse(outText);
@@ -513,10 +514,14 @@ function runActive() {
       if (parsed.svg) renderSafeMolSvg(parsed.svg);
     } else if (activeTab.id === "mavlink" && parsed.ok) {
       addSummaryPill(`${parsed.version.toUpperCase()} msg ${parsed.msg_id}`);
-      addSummaryPill(`Dist ${parsed.geofence.distance_to_home_m} m`);
-      addSummaryPill(`Req RTL ${parsed.geofence.required_rtl_pct}%`);
-      addSummaryPill(parsed.geofence.safe ? "SAFE" : parsed.geofence.reason, parsed.geofence.safe ? "pill-ok" : "pill-bad");
-      renderGeofenceSvg(inputObj, parsed);
+      if (parsed.geofence.position_available === false || !parsed.position) {
+        addSummaryPill(parsed.geofence.reason || "no position (indeterminate)", "pill-bad");
+      } else {
+        addSummaryPill(`Dist ${parsed.geofence.distance_to_home_m} m`);
+        addSummaryPill(`Req RTL ${parsed.geofence.required_rtl_pct}%`);
+        addSummaryPill(parsed.geofence.safe ? "SAFE" : parsed.geofence.reason, parsed.geofence.safe ? "pill-ok" : "pill-bad");
+        renderGeofenceSvg(inputObj, parsed);
+      }
     } else if (activeTab.id === "hgvs" && parsed.ok) {
       if (parsed.spdi) addSummaryPill(`SPDI ${parsed.spdi}`, "pill-ok");
       if (parsed.cpic) addSummaryPill(`${parsed.cpic.gene} ${parsed.cpic.diplotype}: ${parsed.cpic.phenotype}`);

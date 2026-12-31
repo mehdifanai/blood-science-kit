@@ -111,6 +111,39 @@ test "regression_multi_ris_utf8_sort_string_year_and_authorlist_boundary" {
     assert x2[0u64].authors.len() == 1u64 && x2[0u64].authors[0u64].family == "Right"
 }
 
+test "regression_bom_nonascii_ris_initials_cjk_disambig_num_vol_and_apa_dots" {
+    // Construct UTF-8 BOM prefix safely via bytes (0xEF 0xBB 0xBF)
+    let bom_buf = std.bytes.Bytes.with_capacity(128u64)
+    bom_buf.push_byte(0xEFu8)
+    bom_buf.push_byte(0xBBu8)
+    bom_buf.push_byte(0xBFu8)
+    bom_buf.push_str("TY  - JOUR\nTI  - BOM Test\naétude longue\nAU  - Dupont, Émile\nPY  - 202é\nER  -")
+    let bom_ris = bom_buf.to_str()?
+    let parsed = parse_ris(bom_ris)
+    assert parsed.len() == 1u64
+    assert parsed[0u64].title == "BOM Test"
+    assert parsed[0u64].authors[0u64].family == "Dupont"
+    assert parsed[0u64].authors[0u64].given == "Émile"
+    let apa_bom = format_bibliography(parsed.view_of(), .Apa7)
+    assert apa_bom[0u64].bibliography.contains("Dupont, É.")
+    assert !apa_bom[0u64].bibliography.contains("..")
+
+    // Numeric volume in CSL-JSON (int and float) + distinct CJK surnames must NOT get 2025a/2025b
+    let json_in = "{\"style\":\"apa7\",\"records\":[{\"id\":\"j1\",\"title\":\"One\",\"author\":[{\"family\":\"田中\",\"given\":\"Émile\"}],\"container-title\":\"Sci J\",\"volume\":12,\"issue\":3,\"issued\":{\"date-parts\":[[2025]]}},{\"id\":\"j2\",\"title\":\"Two\",\"author\":[{\"family\":\"佐藤\",\"given\":\"Aki\"}],\"volume\":12.5,\"issued\":{\"date-parts\":[[2025]]}}]}"
+    let out = format_json(json_in)
+    assert out.contains("\"ok\":true")
+    assert out.contains("*12*(3)")
+    assert out.contains("*12.5*")
+    assert out.contains("田中, É.")
+    assert !out.contains("2025a") && !out.contains("2025b")
+    assert !out.contains("..")
+
+    // Identical CJK surnames in the same year MUST still disambiguate
+    let json_same = "{\"style\":\"apa7\",\"records\":[{\"id\":\"a\",\"title\":\"Alpha\",\"author\":[{\"family\":\"田中\",\"given\":\"Ken\"}],\"issued\":{\"date-parts\":[[2025]]}},{\"id\":\"b\",\"title\":\"Beta\",\"author\":[{\"family\":\"田中\",\"given\":\"Ken\"}],\"issued\":{\"date-parts\":[[2025]]}}]}"
+    let out_same = format_json(json_same)
+    assert out_same.contains("2025a") && out_same.contains("2025b")
+}
+
 test "verify_property_orcid_generated_and_single_digit_mutation" {
     verify.property(.{ seed: 202641u64, trials: 150u64, name: "orcid_iso7064" }) { mut t =>
         let body: str = ""

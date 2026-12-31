@@ -104,12 +104,16 @@ priv fn parse_pos_offset(s: str, mut pos: u64) -> (u64, i64, u64) fails { HgvsEr
             std.Malformed { .. } => fail .SyntaxError { detail: "invalid intronic offset" }
             std.Overflow { .. } => fail .SyntaxError { detail: "intronic offset overflow" }
         }
+        if mag > 9223372036854775807u64 {
+            fail .SyntaxError { detail: "intronic offset overflow" }
+        }
         off = sign * mag.to_i64()
     }
     (anchor, off, pos)
 }
 
 /// Parse an HGVS 20.05 variant string (`c.`, `g.`, `p.` substitutions, del, ins, dup, delins, intronic offsets).
+/// Limitation: 5' and 3' UTR coding coordinates (`c.-N...` and `c.*N...`) are not yet supported.
 pub fn parse_hgvs(raw: str) -> HgvsVariant fails { HgvsError } {
     let s = raw.trim()
     if s.is_empty() {
@@ -197,7 +201,10 @@ pub fn parse_hgvs(raw: str) -> HgvsVariant fails { HgvsError } {
         }
     }
 
-    // Coding (c.) or Genomic (g.)
+    // Coding (c.) or Genomic (g.) — 5'/3' UTR prefixes (c.- / c.*) are not yet supported.
+    if kind == .Coding && (expr.starts_with("-") || expr.starts_with("*")) {
+        fail .SyntaxError { detail: "5'/3' UTR HGVS coordinates (c.- / c.*) are not yet supported" }
+    }
     let cursor: u64 = 0u64
     let (ps, os, next_c) = parse_pos_offset(expr, mut cursor)?
     cursor = next_c
@@ -265,14 +272,26 @@ pub fn parse_hgvs(raw: str) -> HgvsVariant fails { HgvsError } {
     }
 }
 
+priv fn is_ascii_str(s: str) -> bool {
+    for i in 0u64..s.len() {
+        if s.byte(i) >= 128u8 {
+            return false
+        }
+    }
+    true
+}
+
 /// Left-align and parsimoniously normalize a 0-based SPDI allele over `RefSeqCap`.
 /// Guaranteed idempotent: `normalize_spdi(normalize_spdi(v)) == normalize_spdi(v)`.
 pub fn normalize_spdi(pos0_in: u64, deleted_in: str, inserted_in: str) -> SpdiVariant needs { RefSeqCap } fails { HgvsError } {
+    if !is_ascii_str(deleted_in) || !is_ascii_str(inserted_in) {
+        fail .SyntaxError { detail: "SPDI alleles must contain ASCII characters only" }
+    }
     let seq_len = RefSeqCap.seq_len()
     let del: str = std.text.ascii_upper_str(deleted_in)
     let ins: str = std.text.ascii_upper_str(inserted_in)
     let pos0 = pos0_in
-    if pos0 + del.len() > seq_len {
+    if pos0 > seq_len || del.len() > seq_len - pos0 {
         fail .OutOfBounds { detail: "variant interval exceeds reference sequence length" }
     }
     // Step 1: Trim identical suffixes and left-roll whenever both share the trailing base or one becomes empty.
@@ -341,6 +360,8 @@ priv fn ref_slice(start0: u64, end0: u64) -> str needs { RefSeqCap } fails { Hgv
 }
 
 /// Convert an exonic/genomic `HgvsVariant` into normalized SPDI over `RefSeqCap`.
+/// Validates any stated reference alleles against `RefSeqCap`.
+/// Limitation: 5'/3' UTR coding coordinates (`c.-`/`c.*`) and intronic offsets are not converted.
 pub fn hgvs_to_spdi(v: HgvsVariant) -> SpdiVariant needs { RefSeqCap } fails { HgvsError } {
     if v.coord_kind == .Protein {
         fail .SyntaxError { detail: "protein HGVS cannot be normalized to genomic SPDI directly" }
@@ -351,15 +372,32 @@ pub fn hgvs_to_spdi(v: HgvsVariant) -> SpdiVariant needs { RefSeqCap } fails { H
     let p0 = v.pos_start - 1u64
     let e0 = v.pos_end
     match v.edit_kind {
-        .Sub => normalize_spdi(p0, v.ref_allele, v.alt_allele)?
-        .Del => {
-            let del_seq = if !v.ref_allele.is_empty() { v.ref_allele.clone() } else { ref_slice(p0, e0)? }
-            normalize_spdi(p0, del_seq, "")?
+        .Sub => {
+            let actual = ref_slice(p0, e0)?
+            if v.ref_allele.len() != actual.len() || v.ref_allele != actual {
+                fail .SyntaxError { detail: "stated reference allele '${v.ref_allele}' does not match reference '$actual' at position ${v.pos_start}" }
+            }
+            normalize_spdi(p0, v.ref_allele, v.alt_allele)?
         }
-        .Ins => normalize_spdi(v.pos_start, "", v.alt_allele)?
+        .Del => {
+            let actual = ref_slice(p0, e0)?
+            if !v.ref_allele.is_empty() && (v.ref_allele.len() != actual.len() || v.ref_allele != actual) {
+                fail .SyntaxError { detail: "stated deleted sequence '${v.ref_allele}' does not match reference '$actual' at ${v.pos_start}_${v.pos_end}" }
+            }
+            normalize_spdi(p0, actual, "")?
+        }
+        .Ins => {
+            if v.pos_start > RefSeqCap.seq_len() {
+                fail .OutOfBounds { detail: "insertion position exceeds reference sequence length" }
+            }
+            normalize_spdi(v.pos_start, "", v.alt_allele)?
+        }
         .Dup => {
-            let unit = if !v.ref_allele.is_empty() { v.ref_allele.clone() } else { ref_slice(p0, e0)? }
-            normalize_spdi(e0, "", unit)?
+            let actual = ref_slice(p0, e0)?
+            if !v.ref_allele.is_empty() && (v.ref_allele.len() != actual.len() || v.ref_allele != actual) {
+                fail .SyntaxError { detail: "stated duplicated sequence '${v.ref_allele}' does not match reference '$actual' at ${v.pos_start}_${v.pos_end}" }
+            }
+            normalize_spdi(e0, "", actual)?
         }
         .DelIns => {
             let del_seq = ref_slice(p0, e0)?

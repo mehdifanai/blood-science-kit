@@ -60,7 +60,7 @@ def medunits_scores():
     return (egfr, round(meld), ledd)
 
 
-POLY = [(41.25, -95.95), (41.25, -95.925), (41.268, -95.925), (41.268, -95.95)]
+POLY = [(0.0, 0.0), (0.0, 0.025), (0.018, 0.025), (0.018, 0.0)]
 
 
 def raycast(lat, lon):
@@ -93,7 +93,7 @@ print(json.dumps({
     "results": {
         "hgvs_spdi_core_only": bench(lambda: spdi_norm("ATCGGGGATAGCAATTTTAAACCCGGGTTTAAA", 6, "G", "")),
         "csl_orcid_core_only": bench(lambda: orcid_check("0000-0002-1825-0097")),
-        "mavlink_raycast_core_only": bench(lambda: raycast(41.258, -95.94)),
+        "mavlink_raycast_core_only": bench(lambda: raycast(0.008, 0.01)),
         "mavlink_crc16_core_only": bench(lambda: crc16_x25(FRAME_BODY, 104)),
         "medunits_scores_core_only": bench(medunits_scores),
     },

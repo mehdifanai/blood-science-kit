@@ -19,7 +19,7 @@ const cases = [
   ["hgvs", { hgvs: "c.100+1G>T", gene: "CYP2D6", diplotype: "*4/*4" }, (d) => d.ok === true && d.cpic.phenotype === "Poor Metabolizer"],
   ["cdisc", { op: "demo" }, (d) => d.ok === true && d.dataset.rows.length === 2],
   ["csl", { style: "vancouver", orcid: "0000-0002-1825-0097", records: [{ id: "1", title: "Demo", author: [{ family: "Lee", given: "Ada" }], "container-title": "Sci J", issued: { "date-parts": [[2026]] } }] }, (d) => d.ok === true && d.checksums.orcid === true],
-  ["mavlink", { lat: 41.258, lon: -95.94, alt_m: 60, battery_pct: 70 }, (d) => d.ok === true && d.geofence.safe === true],
+  ["mavlink", { lat: 0.008, lon: 0.01, alt_m: 60, battery_pct: 70 }, (d) => d.ok === true && d.geofence.safe === true],
   ["medunits", { op: "summary", sex: "male", age_years: 65 }, (d) => d.ok === true && d.ledd_mg === 650],
 ];
 

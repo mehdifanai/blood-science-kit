@@ -73,25 +73,74 @@ priv fn empty_record(id: str) -> CitationRecord {
     }
 }
 
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_utf8_boundary(s: str, idx: u64) -> bool {
+    if idx == 0u64 || idx == s.len() {
+        return true
+    }
+    if idx > s.len() {
+        return false
+    }
+    (s.byte(idx) & 0xC0u8) != 0x80u8
+}
+
+priv fn strip_bom(s: str) -> str {
+    if s.len() >= 3u64 && s.byte(0u64) == 0xEFu8 && s.byte(1u64) == 0xBBu8 && s.byte(2u64) == 0xBFu8 {
+        s[3u64..s.len()].clone()
+    } else {
+        s.clone()
+    }
+}
+
 priv fn initials_of(given: str, with_dots: bool) -> str {
-    let out: str = ""
+    let buf = std.bytes.Bytes.with_capacity(16u64)
     let parts = given.trim().split(" ")
     for p in parts {
         let t = p.trim()
         if !t.is_empty() {
             let b = t.byte(0u64)
-            if b < 128u8 {
-                if !out.is_empty() && with_dots {
-                    out.push(" ")
+            let cp_len: u64 = if b < 0x80u8 {
+                1u64
+            } else if (b & 0xE0u8) == 0xC0u8 {
+                2u64
+            } else if (b & 0xF0u8) == 0xE0u8 {
+                3u64
+            } else if (b & 0xF8u8) == 0xF0u8 {
+                4u64
+            } else {
+                0u64
+            }
+            if cp_len > 0u64 && cp_len <= t.len() {
+                if buf.len() > 0u64 && with_dots {
+                    buf.push_byte(32u8)
                 }
-                std.text.push_byte(mut out, std.text.ascii_upper(b))
+                if cp_len == 1u64 {
+                    buf.push_byte(std.text.ascii_upper(b))
+                } else if cp_len == 2u64 && b == 0xC3u8 {
+                    let c2 = t.byte(1u64)
+                    // Uppercase Latin-1 Supplement a-z accented letters (U+00E0..U+00FE, excluding U+00F7 ÷)
+                    if c2 >= 0xA0u8 && c2 <= 0xBEu8 && c2 != 0xB7u8 {
+                        buf.push_byte(0xC3u8)
+                        buf.push_byte(c2 - 0x20u8)
+                    } else {
+                        buf.push_byte(b)
+                        buf.push_byte(c2)
+                    }
+                } else {
+                    for k in 0u64..cp_len {
+                        buf.push_byte(t.byte(k))
+                    }
+                }
                 if with_dots {
-                    out.push(".")
+                    buf.push_byte(46u8)
                 }
             }
         }
     }
-    out
+    buf.to_str() catch { std.Malformed { .. } => given.trim().clone() }
 }
 
 priv fn format_authors(authors: [Author], style: CitationStyle) -> str {
@@ -221,16 +270,17 @@ priv fn format_authors(authors: [Author], style: CitationStyle) -> str {
 }
 
 priv fn fold_sort_key(s: str) -> str {
-    let out: str = ""
+    let buf = std.bytes.Bytes.with_capacity(s.len())
     let n = s.len()
     let i: u64 = 0u64
     while i < n {
         let b = s.byte(i)
         if b < 128u8 {
-            std.text.push_byte(mut out, std.text.ascii_lower(b))
+            buf.push_byte(std.text.ascii_lower(b))
             i += 1u64
         } else if b == 0xC3u8 && i + 1u64 < n {
-            // Fold UTF-8 Latin-1 Supplement (U+00C0..U+00FF) accents to base ASCII lowercase for collation
+            // Fold UTF-8 Latin-1 Supplement (U+00C0..U+00FF) accents to base ASCII lowercase for collation;
+            // preserve unmapped Latin-1 characters verbatim so distinct surnames never collide.
             let c2 = s.byte(i + 1u64)
             let folded: u8 = if (c2 >= 0x80u8 && c2 <= 0x85u8) || (c2 >= 0xA0u8 && c2 <= 0xA5u8) {
                 97u8 // a
@@ -249,17 +299,22 @@ priv fn fold_sort_key(s: str) -> str {
             } else if c2 == 0x9Du8 || c2 == 0xBDu8 || c2 == 0xBFu8 {
                 121u8 // y
             } else {
-                c2
+                0u8
             }
-            if folded < 128u8 {
-                std.text.push_byte(mut out, folded)
+            if folded != 0u8 {
+                buf.push_byte(folded)
+            } else {
+                buf.push_byte(b)
+                buf.push_byte(c2)
             }
             i += 2u64
         } else {
+            // Preserve all other UTF-8 multi-byte sequences verbatim (CJK, Cyrillic, Greek, etc.)
+            buf.push_byte(b)
             i += 1u64
         }
     }
-    out
+    buf.to_str() catch { std.Malformed { .. } => s.clone() }
 }
 
 priv fn author_sort_key(r: CitationRecord) -> str {
@@ -369,11 +424,22 @@ pub fn format_bibliography(records: [CitationRecord], style: CitationStyle) -> V
             }
             .Apa7 => {
                 bib.push("$authors_str ($yr_lbl). ${r.title}.")
-                if !r.journal.is_empty() { bib.push(" *${r.journal}*") }
-                if !r.volume.is_empty() { bib.push(", *${r.volume}*") }
-                if !r.issue.is_empty() { bib.push("(${r.issue})") }
-                if !r.page.is_empty() { bib.push(", ${r.page}") }
-                bib.push(".")
+                let has_src = !r.journal.is_empty() || !r.volume.is_empty() || !r.issue.is_empty() || !r.page.is_empty()
+                if has_src {
+                    if !r.journal.is_empty() { bib.push(" *${r.journal}*") }
+                    if !r.volume.is_empty() {
+                        if !r.journal.is_empty() { bib.push(", *${r.volume}*") } else { bib.push(" *${r.volume}*") }
+                    }
+                    if !r.issue.is_empty() { bib.push("(${r.issue})") }
+                    if !r.page.is_empty() {
+                        if !r.journal.is_empty() || !r.volume.is_empty() || !r.issue.is_empty() {
+                            bib.push(", ${r.page}")
+                        } else {
+                            bib.push(" ${r.page}")
+                        }
+                    }
+                    bib.push(".")
+                }
                 if !r.doi.is_empty() { bib.push(" https://doi.org/${r.doi}") }
             }
             .Ieee => {
@@ -410,13 +476,35 @@ pub fn format_bibliography(records: [CitationRecord], style: CitationStyle) -> V
 // Input Parsers: CSL-JSON, RIS, JATS/PubMed XML
 // ============================================================================
 
+priv fn str_or_num_field(cur: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    if cur.opt_field(key)? is .Some(fc) {
+        let s_opt: Option<str> = try { .Some(fc.as_str()?) } catch { std.json.Bad { .. } => .None }
+        if s_opt is .Some(s) {
+            return s
+        }
+        let n_opt: Option<u64> = try { .Some(fc.as_u64()?) } catch { std.json.Bad { .. } => .None }
+        if n_opt is .Some(n) {
+            return "$n"
+        }
+        let f_opt: Option<f64> = try { .Some(fc.as_f64()?) } catch { std.json.Bad { .. } => .None }
+        if f_opt is .Some(f) {
+            if std.f64.is_finite(f) {
+                let s: str = ""
+                std.text.push_f64_trimmed(mut s, f, 4u8)
+                return s
+            }
+        }
+    }
+    ""
+}
+
 priv fn parse_csl_json_record(cur: std.json.Cursor, fallback_idx: u64) -> CitationRecord fails { std.json.Bad } {
     let rec = empty_record(cur.str_or("id", "ref-$fallback_idx")?)
     rec.rec_type = cur.str_or("type", "article-journal")?
     rec.title = cur.str_or("title", "")?
     rec.journal = cur.str_or("container-title", "")?
-    rec.volume = cur.str_or("volume", "")?
-    rec.issue = cur.str_or("issue", "")?
+    rec.volume = str_or_num_field(cur, "volume")?
+    rec.issue = str_or_num_field(cur, "issue")?
     rec.page = cur.str_or("page", "")?
     rec.doi = cur.str_or("DOI", "")?
     rec.issn = cur.str_or("ISSN", "")?
@@ -457,13 +545,14 @@ priv fn parse_csl_json_record(cur: std.json.Cursor, fallback_idx: u64) -> Citati
 
 /// Parse RIS formatted reference text into `CitationRecord`s.
 pub fn parse_ris(ris: str) -> Vec<CitationRecord> {
+    let clean = strip_bom(ris)
     let out: Vec<CitationRecord> = []
     let cur = empty_record("ris-1")
     let has_data = false
     let sp = ""
     let ep = ""
-    for raw_line in ris.lines() {
-        let line = raw_line.trim()
+    for raw_line in clean.lines() {
+        let line = strip_bom(raw_line.trim())
         if line == "ER  -" {
             if !sp.is_empty() && !ep.is_empty() {
                 cur.page = "$sp-$ep"
@@ -478,6 +567,8 @@ pub fn parse_ris(ris: str) -> Vec<CitationRecord> {
             continue
         }
         if line.len() < 6u64 { continue }
+        if !is_utf8_boundary(line, 2u64) || !is_utf8_boundary(line, 6u64) { continue }
+        if line.byte(0u64) >= 128u8 || line.byte(1u64) >= 128u8 { continue }
         if line[2u64..6u64] != "  - " { continue }
         let tag = line[0u64..2u64]
         let val = line[6u64..line.len()].trim()
@@ -502,7 +593,16 @@ pub fn parse_ris(ris: str) -> Vec<CitationRecord> {
             "SP" => sp = val
             "EP" => ep = val
             "PY" | "Y1" => {
-                cur.year = if val.len() >= 4u64 { val[0u64..4u64].clone() } else { val.clone() }
+                if val.len() >= 4u64
+                    && is_ascii_digit(val.byte(0u64))
+                    && is_ascii_digit(val.byte(1u64))
+                    && is_ascii_digit(val.byte(2u64))
+                    && is_ascii_digit(val.byte(3u64))
+                {
+                    cur.year = val[0u64..4u64].clone()
+                } else {
+                    cur.year = val.clone()
+                }
             }
             "DO" => cur.doi = val
             "SN" => cur.issn = val

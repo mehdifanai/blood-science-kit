@@ -14,11 +14,11 @@ node bench/verify_wasm.mjs .blood-db/blood_science_kit.wasm
 | Metric | Bytes | KiB |
 | --- | ---: | ---: |
 | Host imports | `0` | — |
-| Raw `.wasm` (all 6 packages) | `365,204` | `356.6` |
-| Gzip (level 9) | `156,786` | `153.1` |
-| Brotli | `127,944` | `124.9` |
+| Raw `.wasm` (all 6 packages) | `384,598` | `375.6` |
+| Gzip (level 9) | `164,791` | `160.9` |
+| Brotli | `133,502` | `130.4` |
 
-`verify_wasm.mjs` passed **`24/24`** assertions across all 6 C-ABI exports (valid inputs, syntax/domain/bounds errors, UTF-8 handling, multi-record RIS, caffeine TPSA, HGVS OOB propagation, and forced 16-byte initial output buffer resize via negative `-required_len` return values).
+`verify_wasm.mjs` passed **`49/49`** assertions across all 6 C-ABI exports (valid inputs, syntax/domain/bounds errors, unsupported element/dangling bond/charge overflow/non-ASCII molfile guards, carbocation/quaternary N+/P+ valence, V2000 `M  CHG` count validation, XPT length-4 numeric decode, SDTM hour-precision ISO-8601, UTF-8/BOM RIS, numeric int/float CSL-JSON volume, CJK disambiguation, APA empty-journal punctuation, MAVLink `CRC_EXTRA`/incompat/HEARTBEAT safety/short polygon/empty point/non-string `frame_hex` rejection, HGVS ref-allele/offset overflow/UTR/non-ASCII SPDI rejection, and forced 16-byte initial output buffer resize via negative `-required_len` return values).
 
 ## Blood WASM Steady-State (`bench/bench_suite.mjs`, 1,000 iterations)
 
@@ -26,12 +26,12 @@ Each WASM measurement includes **full JSON parsing + domain compute + JSON seria
 
 | Export | Mean µs/op | ops/s | Output Bytes |
 | --- | ---: | ---: | ---: |
-| `mol_analyze` (aspirin + query + Tanimoto + SVG) | `49.86` | `20,057` | `3,470` |
-| `hgvs_normalize` (homopolymer SPDI + CYP2C19) | `2.75` | `363,769` | `382` |
-| `cdisc_inspect` (IBM-370 float `120.5` round-trip) | `0.90` | `1,110,864` | `89` |
-| `csl_format` (APA 7 disambiguation + ORCID) | `16.16` | `61,898` | `413` |
-| `mavlink_verify` (v2 codec + CRC + geofence/RTL) | `6.80` | `147,072` | `437` |
-| `medunits_eval` (summary: 5 scores) | `2.41` | `415,524` | `299` |
+| `mol_analyze` (aspirin + query + Tanimoto + SVG) | `50.83` | `19,675` | `3,470` |
+| `hgvs_normalize` (homopolymer SPDI + CYP2C19) | `2.68` | `373,343` | `382` |
+| `cdisc_inspect` (IBM-370 float `120.5` round-trip) | `0.73` | `1,369,863` | `89` |
+| `csl_format` (APA 7 disambiguation + ORCID) | `17.01` | `58,776` | `413` |
+| `mavlink_verify` (v2 codec + CRC + geofence/RTL) | `7.29` | `137,225` | `460` |
+| `medunits_eval` (summary: 5 scores) | `2.73` | `366,488` | `299` |
 
 ## Native CLI Process Round-Trip (`bench/bench_suite.mjs`, 9 runs)
 
@@ -39,12 +39,12 @@ These latencies **include OS process spawn + stdin/stdout pipes** on `Windows x6
 
 | Subcommand | Median ms (spawn + stdio + compute) |
 | --- | ---: |
-| `mol` | `4.99` |
-| `hgvs` | `4.96` |
-| `cdisc` | `5.03` |
-| `csl` | `5.24` |
-| `mavlink` | `5.22` |
-| `medunits` | `5.35` |
+| `mol` | `5.49` |
+| `hgvs` | `5.46` |
+| `cdisc` | `5.33` |
+| `csl` | `4.87` |
+| `mavlink` | `5.31` |
+| `medunits` | `5.25` |
 
 ## Core-Math-Only Peer Sanity Check (No JSON Parse/Emit or SVG Render)
 
@@ -52,11 +52,11 @@ Note: These Node.js and Python timings deliberately measure **only the tiny core
 
 | Workload | Node.js `v24.24.0` µs/op (`ops/s`) | Python `3.15.3` µs/op (`ops/s`) |
 | --- | ---: | ---: |
-| `hgvs_spdi_core_only` | `0.37` (`2,693,240`) | `0.24` (`4,151,101`) |
-| `csl_orcid_core_only` | `0.86` (`1,162,520`) | `0.43` (`2,311,604`) |
-| `mavlink_raycast_core_only` | `0.26` (`3,846,154`) | `0.26` (`3,851,338`) |
-| `mavlink_crc16_core_only` | — | `2.93` (`341,274`) |
-| `medunits_scores_core_only` | `0.22` (`4,566,210`) | `0.27` (`3,667,706`) |
+| `hgvs_spdi_core_only` | `0.36` (`2,798,769`) | `0.26` (`3,871,467`) |
+| `csl_orcid_core_only` | `0.78` (`1,283,532`) | `0.42` (`2,375,015`) |
+| `mavlink_raycast_core_only` | `0.27` (`3,753,754`) | `0.27` (`3,681,885`) |
+| `mavlink_crc16_core_only` | — | `3.01` (`332,480`) |
+| `medunits_scores_core_only` | `0.61` (`1,650,710`) | `0.27` (`3,673,770`) |
 
 ## Reproducing
 

@@ -23,4 +23,6 @@
 4. **Pure algebraic effects:**
    - `blood_hgvs.RefSeqCap` decouples SPDI left-alignment from sequence storage.
    - `blood_mavlink.LinkCap` and `blood_mavlink.SignCap` decouple transport and signing from framing (`EducationalTagSignCap` is non-cryptographic and exists only to illustrate pluggable `SignCap` layers).
-5. **Non-diagnostic & synthetic-only scope:** All fixtures are 100% synthetic/public textbook examples; clinical formulas, CPIC lookups, SDTM checks, and geofence checks are educational reference implementations only.
+5. **Non-diagnostic & synthetic-only scope:** All fixtures are 100% synthetic/public textbook examples (including neutral `(0.0, 0.0)` synthetic coordinates for MAVLink); clinical formulas, CPIC lookups, SDTM checks, and geofence checks are educational reference implementations only.
+6. **Known limitations:** `blood_hgvs` does not yet support 5'/3' UTR coding coordinates (`c.-`/`c.*`) or exon/intron mapping of intronic offsets into genomic SPDI. `blood_mavlink` requires either built-in or caller-supplied `CRC_EXTRA` and rejects frames with unknown v2 incompatibility flags. `blood_mol` rejects elements outside its built-in atomic table with `MolError.UnsupportedElement`.
+7. **Latest verified build:** `46/46` Blood tests passing (`0` lint findings), `49/49` `verify_wasm.mjs` assertions passing, `0` host imports, `375.6 KiB` raw / `160.9 KiB` gzip-9 / `130.4 KiB` Brotli.

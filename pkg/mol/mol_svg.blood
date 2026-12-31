@@ -15,22 +15,44 @@ priv fn elem_color(sym: str) -> str {
 }
 
 priv fn escape_xml(s: str) -> str {
-    let out: str = ""
+    let buf = std.bytes.Bytes.with_capacity(s.len())
     for i in 0u64..s.len() {
         let b = s.byte(i)
         match b {
-            38u8 => out.push("&amp;")
-            60u8 => out.push("&lt;")
-            62u8 => out.push("&gt;")
-            34u8 => out.push("&quot;")
+            38u8 => buf.push_str("&amp;")
+            60u8 => buf.push_str("&lt;")
+            62u8 => buf.push_str("&gt;")
+            34u8 => buf.push_str("&quot;")
+            39u8 => buf.push_str("&#39;")
             _ => {
-                if b < 128u8 {
-                    std.text.push_byte(mut out, b)
+                // Drop control bytes < 0x20 and DEL (0x7F); preserve printable ASCII and valid UTF-8 bytes >= 128
+                if b >= 0x20u8 && b != 0x7Fu8 {
+                    buf.push_byte(b)
                 }
             }
         }
     }
-    out
+    buf.to_str() catch {
+        std.Malformed { .. } => {
+            let safe: str = ""
+            for i in 0u64..s.len() {
+                let b = s.byte(i)
+                match b {
+                    38u8 => safe.push("&amp;")
+                    60u8 => safe.push("&lt;")
+                    62u8 => safe.push("&gt;")
+                    34u8 => safe.push("&quot;")
+                    39u8 => safe.push("&#39;")
+                    _ => {
+                        if b >= 0x20u8 && b < 0x7Fu8 {
+                            std.text.push_byte(mut safe, b)
+                        }
+                    }
+                }
+            }
+            safe
+        }
+    }
 }
 
 priv fn fmt_f(x: f64) -> str {

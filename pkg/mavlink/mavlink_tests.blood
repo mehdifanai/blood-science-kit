@@ -29,8 +29,8 @@ test "mavlink_v1_heartbeat_roundtrip" {
 test "mavlink_v2_trailing_zero_truncation_and_signing" {
     let pos = GlobalPositionIntMsg {
         time_boot_ms: 5000u32,
-        lat_e7: 412580000i32,
-        lon_e7: -959400000i32,
+        lat_e7: 80000i32,
+        lon_e7: 100000i32,
         alt_mm: 65000i32,
         relative_alt_mm: 65000i32,
         vx_cms: 0i16,
@@ -50,8 +50,8 @@ test "mavlink_v2_trailing_zero_truncation_and_signing" {
     assert pkt.signed
     assert pkt.payload_len_wire == 18u8
     if pkt.payload is .GlobalPositionInt { msg } {
-        assert msg.lat_e7 == 412580000i32
-        assert msg.lon_e7 == -959400000i32
+        assert msg.lat_e7 == 80000i32
+        assert msg.lon_e7 == 100000i32
         assert msg.hdg_cdeg == 0u16
     } else {
         assert false
@@ -76,8 +76,8 @@ test "mavlink_v2_trailing_zero_truncation_and_signing" {
 test "regression_mavlink_signcap_verification_and_coord_bounds" {
     let pos = GlobalPositionIntMsg {
         time_boot_ms: 100u32,
-        lat_e7: 412580000i32,
-        lon_e7: -959400000i32,
+        lat_e7: 80000i32,
+        lon_e7: 100000i32,
         alt_mm: 50000i32,
         relative_alt_mm: 50000i32,
         vx_cms: 0i16,
@@ -126,7 +126,103 @@ test "regression_mavlink_signcap_verification_and_coord_bounds" {
     assert verified_bad
 
     assert verify_json("{\"lat\":999999,\"lon\":0,\"alt_m\":10}").contains("\"ok\":false")
-    assert verify_json("{\"lat\":41.2,\"lon\":-95.9,\"alt_m\":9999999}").contains("\"ok\":false")
+    assert verify_json("{\"lat\":0.008,\"lon\":0.01,\"alt_m\":9999999}").contains("\"ok\":false")
+}
+
+test "regression_mavlink_crc_extra_incompat_heartbeat_and_short_polygons" {
+    let raw_pl: Vec<u8> = [0x42u8]
+    // Unknown msg_id rejected on encode_v1, encode_v2, and decode_packet
+    let enc1_unk = try {
+        let _ = encode_v1(0u8, 1u8, 1u8, 200u32, raw_pl.view_of())?
+        false
+    } catch {
+        MavError.UnsupportedMessage { msg_id } => msg_id == 200u32
+        MavError.Truncated { .. } => false
+        MavError.BadMagic { .. } => false
+        MavError.BadCrc { .. } => false
+        MavError.BadSignature { .. } => false
+        MavError.InvalidField { .. } => false
+    }
+    assert enc1_unk
+    let enc2_unk = provide { UnsignedSignCap } {
+        try {
+            let _ = encode_v2(0u8, 1u8, 1u8, 200u32, 0u8, 0u8, raw_pl.view_of(), 0u8, 0u64)?
+            false
+        } catch {
+            MavError.UnsupportedMessage { msg_id } => msg_id == 200u32
+            MavError.Truncated { .. } => false
+            MavError.BadMagic { .. } => false
+            MavError.BadCrc { .. } => false
+            MavError.BadSignature { .. } => false
+            MavError.InvalidField { .. } => false
+        }
+    }
+    assert enc2_unk
+    // Caller-supplied crc_extra works on encode/decode; missing fails decode
+    let custom_frame = encode_v1_with_crc_extra(1u8, 1u8, 1u8, 200u32, raw_pl.view_of(), .Some(77u8))?
+    let dec_unk = try {
+        let _ = decode_packet(custom_frame.view_of())?
+        false
+    } catch {
+        MavError.UnsupportedMessage { msg_id } => msg_id == 200u32
+        MavError.Truncated { .. } => false
+        MavError.BadMagic { .. } => false
+        MavError.BadCrc { .. } => false
+        MavError.BadSignature { .. } => false
+        MavError.InvalidField { .. } => false
+    }
+    assert dec_unk
+    let dec_ok = decode_packet_with_crc_extra(custom_frame.view_of(), .Some(77u8))?
+    assert dec_ok.msg_id == 200u32
+    let custom_hex = std.enc.hex_str(custom_frame.view_of())
+    assert verify_json("{\"frame_hex\":\"$custom_hex\"}").contains("\"ok\":false")
+    assert verify_json("{\"frame_hex\":\"$custom_hex\",\"crc_extra\":77}").contains("\"position_available\":false")
+
+    // Unknown v2 incompatibility flag (0x02) rejected on encode and decode
+    let inc_enc = provide { UnsignedSignCap } {
+        try {
+            let _ = encode_v2(0u8, 1u8, 1u8, MSG_HEARTBEAT, 0u8, 0x02u8, raw_pl.view_of(), 0u8, 0u64)?
+            false
+        } catch {
+            MavError.InvalidField { .. } => true
+            MavError.Truncated { .. } => false
+            MavError.BadMagic { .. } => false
+            MavError.BadCrc { .. } => false
+            MavError.BadSignature { .. } => false
+            MavError.UnsupportedMessage { .. } => false
+        }
+    }
+    assert inc_enc
+    let bad_inc: Vec<u8> = [0xFDu8, 1u8, 0x02u8, 0u8, 0u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let inc_dec = try {
+        let _ = decode_packet(bad_inc.view_of())?
+        false
+    } catch {
+        MavError.InvalidField { .. } => true
+        MavError.Truncated { .. } => false
+        MavError.BadMagic { .. } => false
+        MavError.BadCrc { .. } => false
+        MavError.BadSignature { .. } => false
+        MavError.UnsupportedMessage { .. } => false
+    }
+    assert inc_dec
+
+    // HEARTBEAT frame has no position -> must NOT report geofence.safe:true
+    let hb = HeartbeatMsg { custom_mode: 4u32, mav_type: 2u8, autopilot: 3u8, base_mode: 0x81u8, system_status: 4u8, mavlink_version: 3u8 }
+    let hb_frame = encode_v1(7u8, 1u8, 1u8, MSG_HEARTBEAT, encode_heartbeat_payload(hb).view_of())?
+    let hb_hex = std.enc.hex_str(hb_frame.view_of())
+    let hb_res = verify_json("{\"frame_hex\":\"$hb_hex\"}")
+    assert hb_res.contains("\"position\":null")
+    assert hb_res.contains("\"position_available\":false")
+    assert hb_res.contains("\"safe\":false")
+
+    // Short inclusion/exclusion polygons (< 3 points) rejected explicitly
+    assert verify_json("{\"inclusion\":[{\"lat\":0,\"lon\":0},{\"lat\":0,\"lon\":0.01}]}").contains("\"ok\":false")
+    assert verify_json("{\"exclusions\":[[{\"lat\":0,\"lon\":0},{\"lat\":0,\"lon\":0.01}]]}").contains("\"ok\":false")
+    // Missing lat/lon inside polygon point objects and non-string frame_hex rejected explicitly
+    assert verify_json("{\"inclusion\":[{},{},{}]}").contains("\"ok\":false")
+    assert verify_json("{\"home\":{}}").contains("\"ok\":false")
+    assert verify_json("{\"frame_hex\":123}").contains("\"ok\":false")
 }
 
 test "mavlink_geofence_and_rtl_safety" {

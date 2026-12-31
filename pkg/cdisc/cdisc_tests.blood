@@ -97,6 +97,88 @@ test "regression_xpt_v8_headers_iso_frac_sec_and_itemdef_boundary" {
     assert ds.version == "v8" && ds.variables.len() == 3u64 && ds.rows.len() == 2u64
 }
 
+test "regression_xpt_short_numeric_lengths_and_hour_iso8601" {
+    // Build synthetic XPT v5 with length-4 numeric AGE = 65 (0x42410000) and length-2 missing .A (0x4100)
+    let b = std.bytes.Bytes.with_capacity(480u64)
+    push_padded_ascii(mut b, "HEADER RECORD*******LIBRARY HEADER RECORD!!!!!!!000000000000000000000000000000", 80u64)
+    push_padded_ascii(mut b, "HEADER RECORD*******NAMESTR HEADER RECORD!!!!!!!000000000200000000000000000000", 80u64)
+    // Var 1: AGE (numeric, len 4)
+    b.push_u16_be(1u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(4u16)
+    b.push_u16_be(1u16)
+    push_padded_ascii(mut b, "AGE", 8u64)
+    push_padded_ascii(mut b, "Age", 40u64)
+    push_zero_bytes(mut b, 84u64)
+    // Var 2: MISS (numeric, len 2)
+    b.push_u16_be(1u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(2u16)
+    b.push_u16_be(2u16)
+    push_padded_ascii(mut b, "MISS", 8u64)
+    push_padded_ascii(mut b, "Missing", 40u64)
+    push_zero_bytes(mut b, 84u64)
+    pad_to_80(mut b, 32u8)
+    push_padded_ascii(mut b, "HEADER RECORD*******OBS     HEADER RECORD!!!!!!!000000000000000000000000000000", 80u64)
+    b.push_byte(0x42u8)
+    b.push_byte(0x41u8)
+    b.push_byte(0x00u8)
+    b.push_byte(0x00u8)
+    b.push_byte(0x41u8)
+    b.push_byte(0x00u8)
+    pad_to_80(mut b, 32u8)
+    let ds = parse_xpt(b.view_of())?
+    let row0 = ds.rows[0u64]
+    if row0[0u64] is .Num { val: .Value { val: age } } {
+        assert std.f64.abs(age - 65.0) < 1e-9
+    } else {
+        assert false
+    }
+    assert row0[1u64] is .Num { val: .Missing { kind: .Letter { ch: 0x41u8 } } }
+
+    // Reject numeric lengths outside 2..=8 (len=1 and len=9)
+    let bad1 = std.bytes.Bytes.with_capacity(480u64)
+    push_padded_ascii(mut bad1, "HEADER RECORD*******LIBRARY HEADER RECORD!!!!!!!000000000000000000000000000000", 80u64)
+    push_padded_ascii(mut bad1, "HEADER RECORD*******NAMESTR HEADER RECORD!!!!!!!000000000100000000000000000000", 80u64)
+    bad1.push_u16_be(1u16)
+    bad1.push_u16_be(0u16)
+    bad1.push_u16_be(1u16)
+    bad1.push_u16_be(1u16)
+    push_padded_ascii(mut bad1, "BAD", 8u64)
+    push_padded_ascii(mut bad1, "Bad", 40u64)
+    push_zero_bytes(mut bad1, 84u64)
+    pad_to_80(mut bad1, 32u8)
+    push_padded_ascii(mut bad1, "HEADER RECORD*******OBS     HEADER RECORD!!!!!!!000000000000000000000000000000", 80u64)
+    bad1.push_byte(0x41u8)
+    pad_to_80(mut bad1, 32u8)
+    let err1 = try { let _ = parse_xpt(bad1.view_of())?; false } catch { CdiscError.MalformedXpt { .. } => true, CdiscError.InvalidField { .. } => false }
+    assert err1
+
+    let bad9 = std.bytes.Bytes.with_capacity(480u64)
+    push_padded_ascii(mut bad9, "HEADER RECORD*******LIBRARY HEADER RECORD!!!!!!!000000000000000000000000000000", 80u64)
+    push_padded_ascii(mut bad9, "HEADER RECORD*******NAMESTR HEADER RECORD!!!!!!!000000000100000000000000000000", 80u64)
+    bad9.push_u16_be(1u16)
+    bad9.push_u16_be(0u16)
+    bad9.push_u16_be(9u16)
+    bad9.push_u16_be(1u16)
+    push_padded_ascii(mut bad9, "BAD9", 8u64)
+    push_padded_ascii(mut bad9, "Bad9", 40u64)
+    push_zero_bytes(mut bad9, 84u64)
+    pad_to_80(mut bad9, 32u8)
+    push_padded_ascii(mut bad9, "HEADER RECORD*******OBS     HEADER RECORD!!!!!!!000000000000000000000000000000", 80u64)
+    push_zero_bytes(mut bad9, 9u64)
+    pad_to_80(mut bad9, 32u8)
+    let err9 = try { let _ = parse_xpt(bad9.view_of())?; false } catch { CdiscError.MalformedXpt { .. } => true, CdiscError.InvalidField { .. } => false }
+    assert err9
+
+    // SDTM hour-precision ISO-8601 partial dates
+    assert is_valid_iso8601_partial("2026-04-12T10")
+    assert is_valid_iso8601_partial("2026-04-12T10Z")
+    assert !is_valid_iso8601_partial("2026-04-12T24")
+    assert !is_valid_iso8601_partial("2026-04-12T1")
+    assert !is_valid_iso8601_partial("2026-04-12T10:")
+}
+
 test "verify_property_ibm370_float_roundtrip" {
     verify.property(.{ seed: 202631u64, trials: 200u64, name: "ibm370_roundtrip" }) { mut t =>
         let sign = if t.pick(2u64) == 0u64 { 1.0 } else { -1.0 }

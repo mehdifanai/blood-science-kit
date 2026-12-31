@@ -2,6 +2,9 @@ namespace blood_science_kit_wasm
 
 priv fn flush_out(out_buf: std.bytes.Bytes, mut out: [u8]) -> i32 {
     let n = out_buf.len()
+    if n > 2147483647u64 {
+        return -2147483647i32
+    }
     if n > out.len() {
         return -(n.to_i32())
     }

@@ -92,9 +92,9 @@ test "ecfp4_tanimoto_symmetry_and_invariance" {
 
 test "regression_smiles_guards_caffeine_tpsa_and_v3000_charge" {
     // Self-loop and unmatched leading '(' rejected
-    let self_err = try { let _ = parse_smiles("C11")?; false } catch { MolError.SyntaxError { .. } => true, MolError.InvalidValence { .. } => false }
+    let self_err = try { let _ = parse_smiles("C11")?; false } catch { MolError.SyntaxError { .. } => true, MolError.InvalidValence { .. } => false, MolError.UnsupportedElement { .. } => false }
     assert self_err
-    let paren_err = try { let _ = parse_smiles("(C)C")?; false } catch { MolError.SyntaxError { .. } => true, MolError.InvalidValence { .. } => false }
+    let paren_err = try { let _ = parse_smiles("(C)C")?; false } catch { MolError.SyntaxError { .. } => true, MolError.InvalidValence { .. } => false, MolError.UnsupportedElement { .. } => false }
     assert paren_err
 
     // 2-char aromatic bracket atom [se] and Si mass
@@ -122,14 +122,126 @@ test "regression_smiles_guards_caffeine_tpsa_and_v3000_charge" {
     assert analyze_json("{\"smiles\":\"CCO\",\"compare\":\"C1CCC\"}").contains("\"ok\":false")
 }
 
+test "regression_unsupported_elements_dangling_bonds_utf8_counts_carbocation_and_xml_escape" {
+    // Unsupported element [Pt] fails explicitly with UnsupportedElement
+    let pt_err = try { let _ = parse_smiles("N[Pt](N)(Cl)Cl")?; false } catch {
+        MolError.UnsupportedElement { symbol } => symbol == "Pt"
+        MolError.SyntaxError { .. } => false
+        MolError.InvalidValence { .. } => false
+    }
+    assert pt_err
+    assert analyze_json("{\"smiles\":\"[Pt]\"}").contains("\"ok\":false")
+
+    // Non-organic unbracketed atom CXC rejected
+    let cxc_err = try { let _ = parse_smiles("CXC")?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert cxc_err
+
+    // Dangling and malformed bonds rejected
+    let dang1 = try { let _ = parse_smiles("CC=")?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert dang1
+    let dang2 = try { let _ = parse_smiles("CC(=)O")?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert dang2
+    let dang3 = try { let _ = parse_smiles("=CC")?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert dang3
+
+    // Charge overflow [C+9+9...] (15 repeats) returns SyntaxError instead of i8 trap
+    let chg_ovf = try { let _ = parse_smiles("[C+9+9+9+9+9+9+9+9+9+9+9+9+9+9+9]")?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert chg_ovf
+
+    // V2000 non-ASCII counts line must not trap on byte slicing
+    let bad_counts = "Bad\n  t\n\n  ééééé V2000\nM  END"
+    let bc_err = try { let _ = parse_molfile(bad_counts)?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert bc_err
+
+    // V3000 carbocation C with CHG=1 must be CH3+, NOT CH5
+    let v3_cat = "Cation\n  t\n\n  0  0  0     0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 1 0 0 0 0\nM  V30 BEGIN ATOM\nM  V30 1 C 0.0 0.0 0.0 CHG=1\nM  V30 END ATOM\nM  V30 END CTAB\nM  END"
+    let cat = parse_molfile(v3_cat)?
+    assert implicit_h_count(cat, 0u64) == 3u8
+    assert molecular_formula(cat) == "CH3"
+
+    // V3000 ammonium N with CHG=1 must be NH4+, Cl- must be Cl (0 H)
+    let v3_nh4 = "Ammonium\n  t\n\n  0  0  0     0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 1 0 0 0 0\nM  V30 BEGIN ATOM\nM  V30 1 N 0.0 0.0 0.0 CHG=1\nM  V30 END ATOM\nM  V30 END CTAB\nM  END"
+    let nh4 = parse_molfile(v3_nh4)?
+    assert implicit_h_count(nh4, 0u64) == 4u8
+    let v3_cl = "Chloride\n  t\n\n  0  0  0     0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 1 0 0 0 0\nM  V30 BEGIN ATOM\nM  V30 1 Cl 0.0 0.0 0.0 CHG=-1\nM  V30 END ATOM\nM  V30 END CTAB\nM  END"
+    let cl_ion = parse_molfile(v3_cl)?
+    assert implicit_h_count(cl_ion, 0u64) == 0u8
+
+    // V2000 quaternary N+, P+, and sulfonium S+ must have 0 implicit H (not 2)
+    let v2_quat_n = "QuatN\n  t\n\n  5  4  0  0  0  0  0  0  0  0999 V2000\n    0.0 0.0 0.0 N\n    1.0 0.0 0.0 C\n   -1.0 0.0 0.0 C\n    0.0 1.0 0.0 C\n    0.0 -1.0 0.0 C\n  1  2  1\n  1  3  1\n  1  4  1\n  1  5  1\nM  CHG  1   1   1\nM  END"
+    let qn = parse_molfile(v2_quat_n)?
+    assert implicit_h_count(qn, 0u64) == 0u8
+    assert molecular_formula(qn) == "C4H12N"
+    let v2_quat_p = "QuatP\n  t\n\n  5  4  0  0  0  0  0  0  0  0999 V2000\n    0.0 0.0 0.0 P\n    1.0 0.0 0.0 C\n   -1.0 0.0 0.0 C\n    0.0 1.0 0.0 C\n    0.0 -1.0 0.0 C\n  1  2  1\n  1  3  1\n  1  4  1\n  1  5  1\nM  CHG  1   1   1\nM  END"
+    let qp = parse_molfile(v2_quat_p)?
+    assert implicit_h_count(qp, 0u64) == 0u8
+    assert molecular_formula(qp) == "C4H12P"
+    let v2_sulf = "Sulfonium\n  t\n\n  4  3  0  0  0  0  0  0  0  0999 V2000\n    0.0 0.0 0.0 S\n    1.0 0.0 0.0 C\n   -1.0 0.0 0.0 C\n    0.0 1.0 0.0 C\n  1  2  1\n  1  3  1\n  1  4  1\nM  CHG  1   1   1\nM  END"
+    let sf = parse_molfile(v2_sulf)?
+    assert implicit_h_count(sf, 0u64) == 0u8
+    assert molecular_formula(sf) == "C3H9S"
+
+    // V2000 M  CHG count mismatch rejected
+    let v2_bad_cnt = "BadCnt\n  t\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0 0.0 0.0 C\nM  CHG  999999999999 1 1\nM  END"
+    let mchg_err = try { let _ = parse_molfile(v2_bad_cnt)?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert mchg_err
+
+    // Out-of-range V3000 CHG=999 rejected
+    let v3_bad_chg = "BadChg\n  t\n\n  0  0  0     0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 1 0 0 0 0\nM  V30 BEGIN ATOM\nM  V30 1 C 0.0 0.0 0.0 CHG=999\nM  V30 END ATOM\nM  V30 END CTAB\nM  END"
+    let chg_err = try { let _ = parse_molfile(v3_bad_chg)?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert chg_err
+
+    // escape_xml escapes apostrophe, drops control bytes < 0x20 and 0x7F, preserves UTF-8 >= 128
+    let ctrl_buf = std.bytes.Bytes.with_capacity(16u64)
+    ctrl_buf.push_str("a'é")
+    ctrl_buf.push_byte(0x01u8)
+    ctrl_buf.push_byte(0x0Au8)
+    ctrl_buf.push_byte(0x7Fu8)
+    ctrl_buf.push_str("b")
+    let raw_xml = ctrl_buf.to_str()?
+    assert escape_xml(raw_xml) == "a&#39;éb"
+}
+
 test "verify_property_disconnected_mass_additivity" {
     let frags: Vec<str> = ["C", "CC", "CCO", "O", "N", "c1ccccc1", "CC(=O)O", "CF"]
     verify.property(.{ seed: 202661u64, trials: 100u64, name: "mol_mass_additivity" }) { mut t =>
         let s1 = frags[t.pick(frags.len())]
         let s2 = frags[t.pick(frags.len())]
-        let m1 = parse_smiles(s1) catch { MolError.SyntaxError { .. } => return false, MolError.InvalidValence { .. } => return false }
-        let m2 = parse_smiles(s2) catch { MolError.SyntaxError { .. } => return false, MolError.InvalidValence { .. } => return false }
-        let comb = parse_smiles("$s1.$s2") catch { MolError.SyntaxError { .. } => return false, MolError.InvalidValence { .. } => return false }
+        let m1 = parse_smiles(s1) catch { MolError.SyntaxError { .. } => return false, MolError.InvalidValence { .. } => return false, MolError.UnsupportedElement { .. } => return false }
+        let m2 = parse_smiles(s2) catch { MolError.SyntaxError { .. } => return false, MolError.InvalidValence { .. } => return false, MolError.UnsupportedElement { .. } => return false }
+        let comb = parse_smiles("$s1.$s2") catch { MolError.SyntaxError { .. } => return false, MolError.InvalidValence { .. } => return false, MolError.UnsupportedElement { .. } => return false }
         let diff = std.f64.abs(exact_mass(comb) - (exact_mass(m1) + exact_mass(m2)))
         let self_sim = tanimoto_similarity(morgan_ecfp4(m1).view_of(), morgan_ecfp4(m1).view_of())
         let self_sub = has_substructure(m1, m1)

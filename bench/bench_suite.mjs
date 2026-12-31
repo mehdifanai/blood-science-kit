@@ -109,15 +109,15 @@ const workloads = {
     ],
   },
   mavlink: {
-    lat: 41.258,
-    lon: -95.94,
+    lat: 0.008,
+    lon: 0.01,
     alt_m: 60,
     battery_pct: 65,
     exclusions: [[
-      { lat: 41.262, lon: -95.945 },
-      { lat: 41.262, lon: -95.941 },
-      { lat: 41.265, lon: -95.941 },
-      { lat: 41.265, lon: -95.945 },
+      { lat: 0.011, lon: 0.004 },
+      { lat: 0.011, lon: 0.009 },
+      { lat: 0.015, lon: 0.009 },
+      { lat: 0.015, lon: 0.004 },
     ]],
   },
   medunits: { op: "summary", sex: "female", age_years: 70 },
@@ -196,15 +196,15 @@ const wasmResults = {
 };
 
 const poly = [
-  { lat: 41.25, lon: -95.95 },
-  { lat: 41.25, lon: -95.925 },
-  { lat: 41.268, lon: -95.925 },
-  { lat: 41.268, lon: -95.95 },
+  { lat: 0.0, lon: 0.0 },
+  { lat: 0.0, lon: 0.025 },
+  { lat: 0.018, lon: 0.025 },
+  { lat: 0.018, lon: 0.0 },
 ];
 const nodePeers = {
   hgvs_spdi_core_only: benchFn(() => jsSpdiNorm(workloads.hgvs.ref_seq, 6, "G", ""), ITERS),
   csl_orcid_core_only: benchFn(() => jsOrcidCheck("0000-0002-1825-0097"), ITERS),
-  mavlink_raycast_core_only: benchFn(() => jsRayCast(41.258, -95.94, poly), ITERS),
+  mavlink_raycast_core_only: benchFn(() => jsRayCast(0.008, 0.01, poly), ITERS),
   medunits_scores_core_only: benchFn(() => jsEgfrMeldLedd(), ITERS),
 };
 

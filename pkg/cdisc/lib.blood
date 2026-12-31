@@ -177,6 +177,9 @@ pub fn parse_xpt(data: [u8]) -> XptDataset fails { CdiscError } {
         let name = ascii_slice_trimmed(data, base + 8u64, 8u64)
         let label = ascii_slice_trimmed(data, base + 16u64, 40u64)
         let npos = rd_u32_be(data, base + 84u64)
+        if ntype == 1u16 && (nlng < 2u16 || nlng > 8u16) {
+            fail .MalformedXpt { detail: "numeric XPT variable '$name' has invalid length $nlng (must be 2..=8)" }
+        }
         vars.push(XptVariable {
             name: name,
             label: label,
@@ -212,8 +215,16 @@ pub fn parse_xpt(data: [u8]) -> XptDataset fails { CdiscError } {
         let off = r_base
         for v in vars {
             let vlen = v.length.to_u64()
-            if v.var_type == 1u16 && vlen == 8u64 {
-                let raw = read_be_u64(data, off)
+            if v.var_type == 1u16 {
+                if vlen < 2u64 || vlen > 8u64 {
+                    fail .MalformedXpt { detail: "numeric XPT variable '${v.name}' length must be 2..=8 bytes" }
+                }
+                // SAS Transport allows 2..=8 byte numerics: right-pad with trailing zero bytes to 8 bytes.
+                let raw: u64 = 0u64
+                for k in 0u64..8u64 {
+                    let bv: u8 = if k < vlen { data[off + k] } else { 0u8 }
+                    raw = (raw << 8u64) | bv.to_u64()
+                }
                 row.push(.Num { val: ibm370_to_sas_number(raw) })
             } else {
                 let s = ascii_slice_trimmed(data, off, vlen)
@@ -399,25 +410,29 @@ pub fn is_valid_iso8601_partial(s: str) -> bool {
     if s.byte(10u64) != 84u8 {
         return false
     }
-    // At least HH:MM
-    if n < 16u64 {
+    // Allow hour-precision YYYY-MM-DDTHH as well as HH:MM[:SS[.frac]][Z|+/-HH:MM]
+    if n < 13u64 {
         return false
     }
     let .Some(hh) = parse_digits(s, 11u64, 2u64) else { return false }
-    if s.byte(13u64) != 58u8 { return false }
-    let .Some(mm) = parse_digits(s, 14u64, 2u64) else { return false }
-    if hh > 23u64 || mm > 59u64 { return false }
-    let pos: u64 = 16u64
+    if hh > 23u64 { return false }
+    let pos: u64 = 13u64
     if pos < n && s.byte(pos) == 58u8 {
-        let .Some(ss) = parse_digits(s, pos + 1u64, 2u64) else { return false }
-        if ss > 59u64 { return false }
-        pos += 3u64
-        // Optional fractional seconds (.d .. .ddddddddd)
-        if pos < n && s.byte(pos) == 46u8 {
-            pos += 1u64
-            let f_start = pos
-            while pos < n && is_digit(s.byte(pos)) { pos += 1u64 }
-            if pos == f_start { return false }
+        if n < 16u64 { return false }
+        let .Some(mm) = parse_digits(s, 14u64, 2u64) else { return false }
+        if mm > 59u64 { return false }
+        pos = 16u64
+        if pos < n && s.byte(pos) == 58u8 {
+            let .Some(ss) = parse_digits(s, pos + 1u64, 2u64) else { return false }
+            if ss > 59u64 { return false }
+            pos += 3u64
+            // Optional fractional seconds (.d .. .ddddddddd)
+            if pos < n && s.byte(pos) == 46u8 {
+                pos += 1u64
+                let f_start = pos
+                while pos < n && is_digit(s.byte(pos)) { pos += 1u64 }
+                if pos == f_start { return false }
+            }
         }
     }
     if pos == n {

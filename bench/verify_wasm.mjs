@@ -132,27 +132,27 @@ const cslBad = callExport("csl_format", "{bad-json");
 
 // 5. mavlink_verify: safe + exclusion violation + invalid frame hex
 const mavSafe = callExport("mavlink_verify", {
-  lat: 41.258,
-  lon: -95.94,
+  lat: 0.008,
+  lon: 0.01,
   alt_m: 50,
   battery_pct: 60,
   exclusions: [[
-    { lat: 41.262, lon: -95.945 },
-    { lat: 41.262, lon: -95.941 },
-    { lat: 41.265, lon: -95.941 },
-    { lat: 41.265, lon: -95.945 },
+    { lat: 0.011, lon: 0.004 },
+    { lat: 0.011, lon: 0.009 },
+    { lat: 0.015, lon: 0.009 },
+    { lat: 0.015, lon: 0.004 },
   ]],
 });
 const mavExc = callExport("mavlink_verify", {
-  lat: 41.263,
-  lon: -95.943,
+  lat: 0.013,
+  lon: 0.007,
   alt_m: 50,
   battery_pct: 80,
   exclusions: [[
-    { lat: 41.262, lon: -95.945 },
-    { lat: 41.262, lon: -95.941 },
-    { lat: 41.265, lon: -95.941 },
-    { lat: 41.265, lon: -95.945 },
+    { lat: 0.011, lon: 0.004 },
+    { lat: 0.011, lon: 0.009 },
+    { lat: 0.015, lon: 0.009 },
+    { lat: 0.015, lon: 0.004 },
   ]],
 });
 const mavBad = callExport("mavlink_verify", { frame_hex: "not-hex" });
@@ -166,13 +166,116 @@ const medBadSex = callExport("medunits_eval", { op: "egfr", sex: "unknown", age_
 // Regression checks across packages
 const molSelfLoop = callExport("mol_analyze", { smiles: "C11" });
 const molCaff = callExport("mol_analyze", { smiles: "Cn1cnc2c1c(=O)n(C)c(=O)n2C" });
+const molPt = callExport("mol_analyze", { smiles: "N[Pt](N)(Cl)Cl" });
+const molCxc = callExport("mol_analyze", { smiles: "CXC" });
+const molDangling = callExport("mol_analyze", { smiles: "CC=" });
+const molChgOverflow = callExport("mol_analyze", { smiles: "[C" + "+9".repeat(15) + "]" });
+const molBadCounts = callExport("mol_analyze", { molfile: "Bad\n  t\n\n  ééééé V2000\nM  END" });
+const molCarbocation = callExport("mol_analyze", {
+  molfile: "Cation\n  t\n\n  0  0  0     0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 1 0 0 0 0\nM  V30 BEGIN ATOM\nM  V30 1 C 0.0 0.0 0.0 CHG=1\nM  V30 END ATOM\nM  V30 END CTAB\nM  END",
+});
 const hgvsOob = callExport("hgvs_normalize", { hgvs: "c.999A>G", ref_seq: "ACGT" });
+const hgvsBadRef = callExport("hgvs_normalize", { hgvs: "g.1T>G", ref_seq: "ACGT" });
+const hgvsBadDel = callExport("hgvs_normalize", { hgvs: "g.1_3delT", ref_seq: "ACGT" });
+const hgvsOffOvf = callExport("hgvs_normalize", { hgvs: "c.10+9999999999999999999A>G" });
+const hgvsUtr = callExport("hgvs_normalize", { hgvs: "c.-10A>G" });
+const hgvsUtf8Spdi = callExport("hgvs_normalize", { ref_seq: "ATCG", pos0: 0, deleted: "é", inserted: "é" });
+const molQuatN = callExport("mol_analyze", {
+  molfile: "QuatN\n  t\n\n  5  4  0  0  0  0  0  0  0  0999 V2000\n    0.0 0.0 0.0 N\n    1.0 0.0 0.0 C\n   -1.0 0.0 0.0 C\n    0.0 1.0 0.0 C\n    0.0 -1.0 0.0 C\n  1  2  1\n  1  3  1\n  1  4  1\n  1  5  1\nM  CHG  1   1   1\nM  END",
+});
+const molQuatP = callExport("mol_analyze", {
+  molfile: "QuatP\n  t\n\n  5  4  0  0  0  0  0  0  0  0999 V2000\n    0.0 0.0 0.0 P\n    1.0 0.0 0.0 C\n   -1.0 0.0 0.0 C\n    0.0 1.0 0.0 C\n    0.0 -1.0 0.0 C\n  1  2  1\n  1  3  1\n  1  4  1\n  1  5  1\nM  CHG  1   1   1\nM  END",
+});
+const molBadMchgCnt = callExport("mol_analyze", {
+  molfile: "BadCnt\n  t\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0 0.0 0.0 C\nM  CHG  999999999999 1 1\nM  END",
+});
+const mavEmptyPts = callExport("mavlink_verify", { inclusion: [{}, {}, {}] });
+const mavBadFrameHexType = callExport("mavlink_verify", { frame_hex: 123 });
+const mavEmptyHome = callExport("mavlink_verify", { home: {} });
 const cslMultiRis = callExport("csl_format", {
   style: "apa7",
   format: "ris",
   input: "TY  - JOUR\nTI  - First Paper\nAU  - Alice, Ann\nJO  - J1\nPY  - 2024\nSP  - 1\nER  - \nTY  - JOUR\nTI  - Second Paper\nAU  - Bob, Ben\nJO  - J2\nPY  - 2025\nSP  - 5\nER  -",
 });
+const cslBomUtf8Ris = callExport("csl_format", {
+  style: "apa7",
+  format: "ris",
+  input: "\uFEFFTY  - JOUR\nTI  - BOM Test\naétude longue\nAU  - Dupont, Émile\nPY  - 202é\nER  -",
+});
+const cslNumVolCjk = callExport("csl_format", {
+  style: "apa7",
+  format: "csl_json",
+  records: [
+    { id: "j1", title: "One", author: [{ family: "田中", given: "Émile" }], volume: 12, issued: { "date-parts": [[2025]] } },
+    { id: "j2", title: "Two", author: [{ family: "佐藤", given: "Aki" }], volume: 12.5, issued: { "date-parts": [[2025]] } },
+  ],
+});
 const mavBadLat = callExport("mavlink_verify", { lat: 999999, lon: 0, alt_m: 10, battery_pct: 80 });
+const mavSmallInc = callExport("mavlink_verify", { inclusion: [{ lat: 0, lon: 0 }, { lat: 0, lon: 0.01 }] });
+const mavSmallExc = callExport("mavlink_verify", { exclusions: [[{ lat: 0, lon: 0 }, { lat: 0, lon: 0.01 }]] });
+
+// Helper for MAVLink X.25 CRC-16 in JS to construct regression frames
+function jsCrc16(arr, extra = null) {
+  let crc = 0xFFFF;
+  const step = (b) => {
+    let t = (b ^ (crc & 0xFF)) & 0xFF;
+    t = (t ^ (t << 4)) & 0xFF;
+    crc = ((crc >> 8) ^ (t << 8) ^ (t << 3) ^ (t >> 4)) & 0xFFFF;
+  };
+  for (const b of arr) step(b);
+  if (extra !== null) step(extra);
+  return crc;
+}
+function hexOf(bytes) {
+  return bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+// v1 HEARTBEAT frame (msg_id=0, CRC_EXTRA=50)
+const hbBody = [9, 7, 1, 1, 0, 4, 0, 0, 0, 2, 3, 0x81, 4, 3];
+const hbCrc = jsCrc16(hbBody, 50);
+const mavHeartbeat = callExport("mavlink_verify", { frame_hex: hexOf([0xFE, ...hbBody, hbCrc & 0xFF, hbCrc >> 8]) });
+// v2 frame with unknown incompat flag 0x02
+const incBody = [1, 0x02, 0, 0, 1, 1, 0, 0, 0, 0];
+const incCrc = jsCrc16(incBody, 50);
+const mavBadIncompat = callExport("mavlink_verify", { frame_hex: hexOf([0xFD, ...incBody, incCrc & 0xFF, incCrc >> 8]) });
+// v1 unknown msg_id=200 (without and with caller-supplied crc_extra=77)
+const unkBody = [1, 0, 1, 1, 200, 0x42];
+const unkCrc = jsCrc16(unkBody, 77);
+const unkHex = hexOf([0xFE, ...unkBody, unkCrc & 0xFF, unkCrc >> 8]);
+const mavUnknownNoCe = callExport("mavlink_verify", { frame_hex: unkHex });
+const mavUnknownWithCe = callExport("mavlink_verify", { frame_hex: unkHex, crc_extra: 77 });
+
+// Build synthetic XPT v5 with a length-4 numeric variable AGE = 65 (0x42410000)
+function buildLen4AgeXptHex() {
+  const pushAscii = (buf, s, w) => {
+    for (let i = 0; i < w; i++) buf.push(i < s.length ? s.charCodeAt(i) : 32);
+  };
+  const buf = [];
+  pushAscii(buf, "HEADER RECORD*******LIBRARY HEADER RECORD!!!!!!!000000000000000000000000000000", 80);
+  pushAscii(buf, "HEADER RECORD*******NAMESTR HEADER RECORD!!!!!!!000000000100000000000000000000", 80);
+  // 140-byte NAMESTR for numeric AGE, len=4
+  buf.push(0, 1, 0, 0, 0, 4, 0, 1);
+  pushAscii(buf, "AGE", 8);
+  pushAscii(buf, "Age", 40);
+  for (let i = 0; i < 84; i++) buf.push(0);
+  while (buf.length % 80 !== 0) buf.push(32);
+  pushAscii(buf, "HEADER RECORD*******OBS     HEADER RECORD!!!!!!!000000000000000000000000000000", 80);
+  buf.push(0x42, 0x41, 0x00, 0x00);
+  while (buf.length % 80 !== 0) buf.push(32);
+  return hexOf(buf);
+}
+const cdiscAge65 = callExport("cdisc_inspect", { op: "xpt_hex", xpt_hex: buildLen4AgeXptHex() });
+const cdiscHourIso = callExport("cdisc_inspect", {
+  op: "sdtm",
+  domain: "VS",
+  variables: [
+    { name: "STUDYID", label: "Study", sample_date: "2026-04-12T10" },
+    { name: "DOMAIN", label: "Domain", sample_date: "" },
+    { name: "USUBJID", label: "Subj", sample_date: "" },
+    { name: "VSSEQ", label: "Seq", sample_date: "" },
+    { name: "VSTESTCD", label: "Code", sample_date: "" },
+    { name: "VSTEST", label: "Name", sample_date: "" },
+  ],
+});
 
 const checks = [
   ["mol_valid_aspirin_resize", molAsp.resized && molAsp.data.ok === true && molAsp.data.formula === "C9H8O4" && molAsp.data.substructure_match === true && Math.abs(molAsp.data.tanimoto - 1.0) < 1e-6 && molAsp.data.svg.includes("<svg ")],
@@ -180,19 +283,44 @@ const checks = [
   ["mol_self_loop_rejected", molSelfLoop.data.ok === false],
   ["mol_caffeine_tpsa_61_82", molCaff.data.ok === true && Math.abs(molCaff.data.tpsa - 61.82) < 1e-2],
   ["mol_utf8_err_no_trap", molUtf8.data.ok === false],
+  ["mol_pt_unsupported_err", molPt.data.ok === false],
+  ["mol_cxc_rejected", molCxc.data.ok === false],
+  ["mol_dangling_bond_rejected", molDangling.data.ok === false],
+  ["mol_charge_overflow_err_no_trap", molChgOverflow.data.ok === false],
+  ["mol_v2000_nonascii_counts_no_trap", molBadCounts.data.ok === false],
+  ["mol_carbocation_ch3_plus", molCarbocation.data.ok === true && molCarbocation.data.formula === "CH3"],
+  ["mol_quat_n_p_no_over_h", molQuatN.data.ok === true && molQuatN.data.formula === "C4H12N" && molQuatP.data.ok === true && molQuatP.data.formula === "C4H12P"],
+  ["mol_bad_mchg_count_err", molBadMchgCnt.data.ok === false],
   ["hgvs_intronic_parsed", hgvsIntronic.data.ok === true && hgvsIntronic.data.parsed.offset_start === 1],
   ["hgvs_spdi_left_aligned_and_cpic", hgvsSpdi.data.ok === true && hgvsSpdi.data.spdi === "NC_SYNTH.1:3:G:" && hgvsSpdi.data.cpic.phenotype === "Intermediate Metabolizer"],
   ["hgvs_bad_syntax_err", hgvsBad.data.ok === false],
   ["hgvs_oob_err_not_swallowed", hgvsOob.data.ok === false],
+  ["hgvs_bad_ref_allele_err", hgvsBadRef.data.ok === false],
+  ["hgvs_bad_del_allele_err", hgvsBadDel.data.ok === false],
+  ["hgvs_intronic_offset_overflow_err", hgvsOffOvf.data.ok === false],
+  ["hgvs_utr_rejected_clearly", hgvsUtr.data.ok === false && hgvsUtr.data.error.includes("UTR")],
+  ["hgvs_utf8_spdi_no_trap", hgvsUtf8Spdi.data.ok === false],
   ["cdisc_demo_resize_valid", cdiscDemo.resized && cdiscDemo.data.ok === true && cdiscDemo.data.dataset.rows.length === 2 && cdiscDemo.data.define_xml_report.valid === true],
   ["cdisc_ibm370_missing_dot_A", cdiscMiss.data.ok === true && cdiscMiss.data.missing === ".A"],
   ["cdisc_ibm370_roundtrip_120_5", cdiscNum.data.ok === true && Math.abs(cdiscNum.data.roundtrip - 120.5) < 1e-9],
+  ["cdisc_xpt_len4_age_65", cdiscAge65.data.ok === true && cdiscAge65.data.dataset.rows[0][0] === 65],
+  ["cdisc_sdtm_hour_iso8601_valid", cdiscHourIso.data.ok === true && cdiscHourIso.data.report.valid === true],
   ["cdisc_bad_hex_err", cdiscBad.data.ok === false],
   ["csl_apa7_disambig_utf8_checksums_resize", cslApa.resized && cslApa.data.ok === true && cslApa.data.entries[0].year_label === "2025a" && cslApa.data.entries[1].year_label === "2025b" && cslApa.data.entries[0].bibliography.includes("Étude Alpha") && cslApa.data.entries[1].bibliography.includes("Zeta Analysis") && cslApa.data.checksums.orcid === true && cslApa.data.checksums.doi === true && cslApa.data.checksums.issn === true && cslApa.data.checksums.isbn === true],
   ["csl_multi_record_ris", cslMultiRis.data.ok === true && cslMultiRis.data.count === 2],
+  ["csl_bom_nonascii_ris_no_trap", cslBomUtf8Ris.data.ok === true && cslBomUtf8Ris.data.count === 1 && cslBomUtf8Ris.data.entries[0].bibliography.includes("É.") && !cslBomUtf8Ris.data.entries[0].bibliography.includes("..")],
+  ["csl_numeric_vol_cjk_no_false_suffix", cslNumVolCjk.data.ok === true && cslNumVolCjk.data.entries.every((e) => e.year_label === "2025") && cslNumVolCjk.data.entries.some((e) => e.bibliography.includes("*12*")) && cslNumVolCjk.data.entries.some((e) => e.bibliography.includes("*12.5*"))],
   ["csl_bad_json_err", cslBad.data.ok === false],
-  ["mavlink_safe_v2", mavSafe.data.ok === true && mavSafe.data.version === "v2" && mavSafe.data.geofence.safe === true],
+  ["mavlink_safe_v2", mavSafe.data.ok === true && mavSafe.data.version === "v2" && mavSafe.data.geofence.safe === true && mavSafe.data.geofence.position_available === true],
   ["mavlink_exclusion_caught", mavExc.data.ok === true && mavExc.data.geofence.safe === false && mavExc.data.geofence.inside_exclusion === true],
+  ["mavlink_heartbeat_no_position_not_safe", mavHeartbeat.data.ok === true && mavHeartbeat.data.position === null && mavHeartbeat.data.geofence.position_available === false && mavHeartbeat.data.geofence.safe === false],
+  ["mavlink_bad_incompat_rejected", mavBadIncompat.data.ok === false],
+  ["mavlink_unknown_msg_rejected", mavUnknownNoCe.data.ok === false],
+  ["mavlink_unknown_msg_with_crc_extra", mavUnknownWithCe.data.ok === true && mavUnknownWithCe.data.msg_id === 200 && mavUnknownWithCe.data.geofence.position_available === false],
+  ["mavlink_short_inclusion_rejected", mavSmallInc.data.ok === false],
+  ["mavlink_short_exclusion_rejected", mavSmallExc.data.ok === false],
+  ["mavlink_empty_point_objs_rejected", mavEmptyPts.data.ok === false && mavEmptyHome.data.ok === false],
+  ["mavlink_nonstring_frame_hex_rejected", mavBadFrameHexType.data.ok === false],
   ["mavlink_bad_lat_rejected", mavBadLat.data.ok === false],
   ["mavlink_bad_hex_err", mavBad.data.ok === false],
   ["medunits_summary_ledd_disclaimer", medSum.data.ok === true && medSum.data.ledd_mg === 650 && medSum.data.disclaimer.includes("non-diagnostic")],

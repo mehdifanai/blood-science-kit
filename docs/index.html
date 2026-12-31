@@ -6,7 +6,8 @@
   <title>blood-science-kit v0.1.0: Six Pure-Blood Libraries in Zero-Import WebAssembly</title>
   <meta name="description" content="Multi-package Blood v0.0.28 workspace with six zero-capability (caps: []) scientific, clinical-informatics, scholarly-publishing, and aerospace-safety libraries running client-side in 0-import WebAssembly.">
   <meta property="og:title" content="blood-science-kit v0.1.0: Browser WASM Studio">
-  <meta property="og:description" content="Six pure-Blood caps: [] libraries (mol, hgvs, cdisc, csl, mavlink, medunits) compiled to a single 124.9 KiB Brotli zero-import WebAssembly module.">
+  <meta property="og:description" content="Six pure-Blood caps: [] libraries (mol, hgvs, cdisc, csl, mavlink, medunits) compiled to a single 130.4 KiB Brotli zero-import WebAssembly module.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -36,7 +37,7 @@
     <section class="hero" aria-labelledby="hero-heading">
       <h1 id="hero-heading">Six Pure-Blood Scientific &amp; Safety Libraries in Zero-Import WebAssembly</h1>
       <p class="lead">
-        Interactive browser workbench for <code>blood-science-kit</code> (Blood <code>v0.0.28</code>): cheminformatics, HGVS/SPDI genomics, SAS XPT v5/v8 &amp; Define-XML 2.1, CSL 1.0.2 citations, MAVLink v1/v2 geofencing, and unit-safe educational clinical calculators, compiled into a single <code>124.9 KiB</code> Brotli WASM module with zero host imports.
+        Interactive browser workbench for <code>blood-science-kit</code> (Blood <code>v0.0.28</code>): cheminformatics, HGVS/SPDI genomics, SAS XPT v5/v8 &amp; Define-XML 2.1, CSL 1.0.2 citations, MAVLink v1/v2 geofencing, and unit-safe educational clinical calculators, compiled into a single <code>130.4 KiB</code> Brotli WASM module with zero host imports.
       </p>
       <div class="trust-strip" role="note" aria-label="Sandbox and educational disclaimer">
         <span class="pill pill-ok" id="wasm-status">loading blood_science_kit.wasm…</span>
@@ -98,7 +99,7 @@
     <section id="packages" class="section" aria-labelledby="pkg-heading">
       <div class="section-head">
         <h2 id="pkg-heading">Workspace Packages (All <code>caps: []</code>)</h2>
-        <span class="mono muted">0 ffi · 0 allow_ffi · 0 lint findings · 41/41 tests passing</span>
+        <span class="mono muted">0 ffi · 0 allow_ffi · 0 lint findings · 46/46 tests passing</span>
       </div>
       <div class="table-wrap" tabindex="0" role="region" aria-label="Workspace package table">
         <table class="ledger-table">
@@ -158,7 +159,7 @@
         <span class="mono muted">Windows x64 · Node.js v24.24.0 · 1,000 iters</span>
       </div>
       <p class="section-note">
-        Single combined 0-import WASM module containing all six libraries (built with <code>--opt z --lto full --target wasm32-unknown-unknown --emit cdylib</code>): <code>356.6 KiB</code> raw (<code>365,204 B</code>), <code>153.1 KiB</code> gzip-9 (<code>156,786 B</code>), <code>124.9 KiB</code> Brotli (<code>127,944 B</code>). Every WASM timing below includes full JSON parsing, domain computation, and JSON serialization (plus <code>3.5 KiB</code> SVG generation for <code>mol_analyze</code> and MAVLink v2 frame encoding/CRC/geofence for <code>mavlink_verify</code>).
+        Single combined 0-import WASM module containing all six libraries (built with <code>--opt z --lto full --target wasm32-unknown-unknown --emit cdylib</code>): <code>375.6 KiB</code> raw (<code>384,598 B</code>), <code>160.9 KiB</code> gzip-9 (<code>164,791 B</code>), <code>130.4 KiB</code> Brotli (<code>133,502 B</code>). Every WASM timing below includes full JSON parsing, domain computation, and JSON serialization (plus <code>3.5 KiB</code> SVG generation for <code>mol_analyze</code> and MAVLink v2 frame encoding/CRC/geofence for <code>mavlink_verify</code>).
       </p>
       <div class="table-wrap" tabindex="0" role="region" aria-label="Measured WASM benchmarks">
         <table class="ledger-table">
@@ -175,44 +176,44 @@
             <tr>
               <td><code>mol_analyze</code></td>
               <td>Aspirin + benzene substructure + Tanimoto + SVG</td>
-              <td class="mono tabular">49.86</td>
-              <td class="mono tabular">20,057</td>
-              <td class="mono tabular">4.99 ms</td>
+              <td class="mono tabular">50.83</td>
+              <td class="mono tabular">19,675</td>
+              <td class="mono tabular">5.49 ms</td>
             </tr>
             <tr>
               <td><code>hgvs_normalize</code></td>
               <td>Homopolymer SPDI left-align + CYP2C19 CPIC</td>
-              <td class="mono tabular">2.75</td>
-              <td class="mono tabular">363,769</td>
-              <td class="mono tabular">4.96 ms</td>
+              <td class="mono tabular">2.68</td>
+              <td class="mono tabular">373,343</td>
+              <td class="mono tabular">5.46 ms</td>
             </tr>
             <tr>
               <td><code>cdisc_inspect</code></td>
               <td>IBM-370 float encode + round-trip (<code>120.5</code>)</td>
-              <td class="mono tabular">0.90</td>
-              <td class="mono tabular">1,110,864</td>
-              <td class="mono tabular">5.03 ms</td>
+              <td class="mono tabular">0.73</td>
+              <td class="mono tabular">1,369,863</td>
+              <td class="mono tabular">5.33 ms</td>
             </tr>
             <tr>
               <td><code>csl_format</code></td>
               <td>APA 7 disambiguation + ORCID Mod 11-2</td>
-              <td class="mono tabular">16.16</td>
-              <td class="mono tabular">61,898</td>
-              <td class="mono tabular">5.24 ms</td>
+              <td class="mono tabular">17.01</td>
+              <td class="mono tabular">58,776</td>
+              <td class="mono tabular">4.87 ms</td>
             </tr>
             <tr>
               <td><code>mavlink_verify</code></td>
               <td>v2 encode + CRC-16 + decode + geofence/RTL</td>
-              <td class="mono tabular">6.80</td>
-              <td class="mono tabular">147,072</td>
-              <td class="mono tabular">5.22 ms</td>
+              <td class="mono tabular">7.29</td>
+              <td class="mono tabular">137,225</td>
+              <td class="mono tabular">5.31 ms</td>
             </tr>
             <tr>
               <td><code>medunits_eval</code></td>
               <td>Summary (eGFR + MELD 3.0 + CHA2DS2-VASc + QTc + LEDD)</td>
-              <td class="mono tabular">2.41</td>
-              <td class="mono tabular">415,524</td>
-              <td class="mono tabular">5.35 ms</td>
+              <td class="mono tabular">2.73</td>
+              <td class="mono tabular">366,488</td>
+              <td class="mono tabular">5.25 ms</td>
             </tr>
           </tbody>
         </table>

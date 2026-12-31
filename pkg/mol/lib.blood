@@ -6,6 +6,7 @@ pub const VERSION: str = "0.1.0"
 pub enum MolError {
     SyntaxError { detail: str },
     InvalidValence { detail: str },
+    UnsupportedElement { symbol: str },
 }
 
 @derive(Copy, Show, Eq)
@@ -175,9 +176,28 @@ priv fn add_bond_order(ord: BondOrder) -> f64 {
     }
 }
 
-priv fn make_atom(sym: str, arom: bool, iso: u16, chg: i8, exp_h: i8) -> Atom {
+priv fn is_ascii_prefix(s: str, count: u64) -> bool {
+    if s.len() < count { return false }
+    for i in 0u64..count {
+        if s.byte(i) >= 128u8 { return false }
+    }
+    true
+}
+
+priv fn is_organic_aliphatic(sym: str) -> bool {
+    match sym {
+        "B" | "C" | "N" | "O" | "P" | "S" | "F" | "Cl" | "Br" | "I" => true
+        _ => false
+    }
+}
+
+priv fn make_atom_checked(sym: str, arom: bool, iso: u16, chg: i8, exp_h: i8) -> Atom fails { MolError } {
+    let z = atomic_number(sym)
+    if z == 0u8 {
+        fail .UnsupportedElement { symbol: sym.clone() }
+    }
     Atom {
-        atomic_num: atomic_number(sym),
+        atomic_num: z,
         symbol: sym.clone(),
         is_aromatic: arom,
         isotope: iso,
@@ -214,9 +234,15 @@ pub fn parse_smiles(raw: str) -> Molecule fails { MolError } {
             if prev < 0i64 {
                 fail .SyntaxError { detail: "unexpected '(' branch before atom in SMILES" }
             }
+            if pending_bond is .Some(_) {
+                fail .SyntaxError { detail: "dangling bond before '(' in SMILES" }
+            }
             branch_stack.push(prev)
             i += 1u64
         } else if b == 41u8 { // ')'
+            if pending_bond is .Some(_) {
+                fail .SyntaxError { detail: "dangling bond before ')' in SMILES" }
+            }
             let popped = branch_stack.pop() catch {
                 NotFound {} => fail .SyntaxError { detail: "unmatched ')' in SMILES" }
             }
@@ -224,23 +250,29 @@ pub fn parse_smiles(raw: str) -> Molecule fails { MolError } {
             pending_bond = .None
             i += 1u64
         } else if b == 46u8 { // '.' disconnected component
+            if pending_bond is .Some(_) {
+                fail .SyntaxError { detail: "dangling bond before '.' in SMILES" }
+            }
             prev = -1i64
             pending_bond = .None
             i += 1u64
-        } else if b == 45u8 { // '-'
-            pending_bond = .Some(.Single)
-            i += 1u64
-        } else if b == 61u8 { // '='
-            pending_bond = .Some(.Double)
-            i += 1u64
-        } else if b == 35u8 { // '#'
-            pending_bond = .Some(.Triple)
-            i += 1u64
-        } else if b == 58u8 { // ':'
-            pending_bond = .Some(.Aromatic)
-            i += 1u64
-        } else if b == 47u8 || b == 92u8 { // '/' or '\'
-            pending_bond = .Some(.Single)
+        } else if b == 45u8 || b == 61u8 || b == 35u8 || b == 58u8 || b == 47u8 || b == 92u8 {
+            if prev < 0i64 {
+                fail .SyntaxError { detail: "bond symbol before atom in SMILES" }
+            }
+            if pending_bond is .Some(_) {
+                fail .SyntaxError { detail: "consecutive bond symbols in SMILES" }
+            }
+            let ord = if b == 61u8 {
+                BondOrder.Double
+            } else if b == 35u8 {
+                BondOrder.Triple
+            } else if b == 58u8 {
+                BondOrder.Aromatic
+            } else {
+                BondOrder.Single
+            }
+            pending_bond = .Some(ord)
             i += 1u64
         } else if is_digit(b) || b == 37u8 { // ring closure digit or %NN
             let rnum: u64 = 0u64
@@ -342,17 +374,21 @@ pub fn parse_smiles(raw: str) -> Molecule fails { MolError } {
                     exp_h = 1i8
                 }
             }
-            let chg: i8 = 0i8
+            let chg_acc: i64 = 0i64
             while i < n && (s.byte(i) == 43u8 || s.byte(i) == 45u8) {
-                let sign: i8 = if s.byte(i) == 45u8 { -1i8 } else { 1i8 }
+                let sign: i64 = if s.byte(i) == 45u8 { -1i64 } else { 1i64 }
                 i += 1u64
                 if i < n && is_digit(s.byte(i)) {
-                    chg = chg + sign * (s.byte(i) - 48u8).to_i8()
+                    chg_acc = chg_acc + sign * (s.byte(i) - 48u8).to_i64()
                     i += 1u64
                 } else {
-                    chg = chg + sign
+                    chg_acc = chg_acc + sign
+                }
+                if chg_acc > 15i64 || chg_acc < -15i64 {
+                    fail .SyntaxError { detail: "formal charge out of supported range (-15..=+15)" }
                 }
             }
+            let chg: i8 = chg_acc.to_i8()
             // Ignore optional atom class ':N'
             if i < n && s.byte(i) == 58u8 {
                 i += 1u64
@@ -363,7 +399,7 @@ pub fn parse_smiles(raw: str) -> Molecule fails { MolError } {
             }
             i += 1u64
             let new_idx = atoms.len()
-            atoms.push(make_atom(sym, arom, iso, chg, exp_h))
+            atoms.push(make_atom_checked(sym, arom, iso, chg, exp_h)?)
             if prev >= 0i64 {
                 let p_u = prev.to_u64()
                 let ord = if pending_bond is .Some(o) {
@@ -406,9 +442,12 @@ pub fn parse_smiles(raw: str) -> Molecule fails { MolError } {
                     sym = ch
                     i += 1u64
                 }
+                if !is_organic_aliphatic(sym) {
+                    fail .SyntaxError { detail: "unbracketed atom '$sym' is outside OpenSMILES organic subset" }
+                }
             }
             let new_idx = atoms.len()
-            atoms.push(make_atom(sym, arom, 0u16, 0i8, -1i8))
+            atoms.push(make_atom_checked(sym, arom, 0u16, 0i8, -1i8)?)
             if prev >= 0i64 {
                 let p_u = prev.to_u64()
                 let ord = if pending_bond is .Some(o) {
@@ -425,6 +464,9 @@ pub fn parse_smiles(raw: str) -> Molecule fails { MolError } {
         } else {
             fail .SyntaxError { detail: "unexpected byte $b in SMILES at index $i" }
         }
+    }
+    if pending_bond is .Some(_) {
+        fail .SyntaxError { detail: "dangling bond at end of SMILES" }
     }
     if !branch_stack.is_empty() {
         fail .SyntaxError { detail: "unclosed '(' branch in SMILES" }
@@ -503,10 +545,17 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
                 let chg: i8 = 0i8
                 for ti in 5u64..toks.len() {
                     if toks[ti].starts_with("CHG=") {
-                        chg = (std.num.parse_i64(toks[ti][4u64..toks[ti].len()]) catch { std.Malformed { .. } => 0i64, std.Overflow { .. } => 0i64 }).to_i8()
+                        let cv = std.num.parse_i64(toks[ti][4u64..toks[ti].len()]) catch {
+                            std.Malformed { .. } => fail .SyntaxError { detail: "invalid V3000 CHG= value" }
+                            std.Overflow { .. } => fail .SyntaxError { detail: "V3000 CHG= overflow" }
+                        }
+                        if cv < -15i64 || cv > 15i64 {
+                            fail .SyntaxError { detail: "V3000 CHG=$cv out of range (-15..=+15)" }
+                        }
+                        chg = cv.to_i8()
                     }
                 }
-                let a = make_atom(sym, false, 0u16, chg, -1i8)
+                let a = make_atom_checked(sym, false, 0u16, chg, -1i8)?
                 a.x = x * 32.0
                 a.y = -y * 32.0
                 a.z = z * 32.0
@@ -533,9 +582,12 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
     if counts.len() < 6u64 {
         fail .SyntaxError { detail: "V2000 counts line too short" }
     }
+    if !is_ascii_prefix(counts, 6u64) {
+        fail .SyntaxError { detail: "V2000 counts line contains non-ASCII bytes" }
+    }
     let na = parse_u64_or(counts[0u64..3u64], 0u64)
     let nb = parse_u64_or(counts[3u64..6u64], 0u64)
-    if 4u64 + na + nb > lines.len() {
+    if na > lines.len() || nb > lines.len() || 4u64 + na + nb > lines.len() {
         fail .SyntaxError { detail: "V2000 atom/bond block truncated" }
     }
     let atoms: Vec<Atom> = []
@@ -546,7 +598,7 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
         let y = parse_f64_or(toks[1u64], 0.0)
         let z = parse_f64_or(toks[2u64], 0.0)
         let sym = toks[3u64]
-        let a = make_atom(sym, false, 0u16, 0i8, -1i8)
+        let a = make_atom_checked(sym, false, 0u16, 0i8, -1i8)?
         a.x = x * 32.0
         a.y = -y * 32.0
         a.z = z * 32.0
@@ -557,6 +609,9 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
         let line = lines[4u64 + na + bi]
         let toks = split_ws(line)
         let (a1, a2, bt) = if line.len() >= 9u64 {
+            if !is_ascii_prefix(line, 9u64) {
+                fail .SyntaxError { detail: "V2000 bond line $bi contains non-ASCII bytes" }
+            }
             (
                 parse_u64_or(line[0u64..3u64], 0u64),
                 parse_u64_or(line[3u64..6u64], 0u64),
@@ -584,18 +639,30 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
         if pl.starts_with("M  CHG") {
             let toks = split_ws(pl[6u64..pl.len()])
             if toks.len() >= 1u64 {
-                let cnt = parse_u64_or(toks[0u64], 0u64)
+                let cnt = std.num.parse_u64(toks[0u64]) catch {
+                    std.Malformed { .. } => fail .SyntaxError { detail: "invalid V2000 M  CHG count" }
+                    std.Overflow { .. } => fail .SyntaxError { detail: "V2000 M  CHG count overflow" }
+                }
+                if cnt > (toks.len() - 1u64) / 2u64 {
+                    fail .SyntaxError { detail: "V2000 M  CHG count $cnt exceeds entry pairs" }
+                }
                 let ti: u64 = 1u64
                 for _ in 0u64..cnt {
-                    if ti + 1u64 >= toks.len() { break }
-                    let ai = parse_u64_or(toks[ti], 0u64)
+                    let ai = std.num.parse_u64(toks[ti]) catch {
+                        std.Malformed { .. } => fail .SyntaxError { detail: "invalid V2000 M  CHG atom index" }
+                        std.Overflow { .. } => fail .SyntaxError { detail: "V2000 M  CHG atom index overflow" }
+                    }
                     let cv = std.num.parse_i64(toks[ti + 1u64]) catch {
-                        std.Malformed { .. } => 0i64
-                        std.Overflow { .. } => 0i64
+                        std.Malformed { .. } => fail .SyntaxError { detail: "invalid V2000 M  CHG value" }
+                        std.Overflow { .. } => fail .SyntaxError { detail: "V2000 M  CHG overflow" }
                     }
-                    if ai >= 1u64 && ai <= atoms.len() {
-                        atoms[ai - 1u64].formal_charge = cv.to_i8()
+                    if cv < -15i64 || cv > 15i64 {
+                        fail .SyntaxError { detail: "V2000 M  CHG value $cv out of range (-15..=+15)" }
                     }
+                    if ai < 1u64 || ai > atoms.len() {
+                        fail .SyntaxError { detail: "V2000 M  CHG atom index $ai out of range" }
+                    }
+                    atoms[ai - 1u64].formal_charge = cv.to_i8()
                     ti += 2u64
                 }
             }
@@ -635,20 +702,46 @@ pub fn implicit_h_count(mol: Molecule, idx: u64) -> u8 {
         return 0u8
     }
     let bo_int = std.f64.round(bo_sum).to_i64()
+    let chg = a.formal_charge.to_i64()
+    let abs_chg = if chg < 0i64 { -chg } else { chg }
+    // Group-aware formal-charge valence adjustment (standard octet rule):
+    // - Group 13 (B): 3 - chg (B- -> 4, B+ -> 2)
+    // - Group 14 (C, Si): 4 - |chg| (carbocation C+ -> 3 -> CH3+, carbanion C- -> 3 -> CH3-)
+    // - Group 15 (N): 3 + chg when charged (N+ -> 4 for NH4+/R4N+/nitro, N- -> 2); else 3 or 5
+    // - Group 15 (P, As): 3 + chg when charged with bo_int <= 4 (P+ -> 4 for R4P+); else (3 or 5) + chg
+    // - Group 16 (O): 2 + chg (O+ -> 3, O- -> 1); (S): handle sulfonium R3S+ (3) and thiolate RS- (1)
+    // - Group 17 (F, Cl, Br, I): 1 + chg (Cl- -> 0)
     let target: i64 = match a.symbol {
-        "B" => 3i64
-        "C" => 4i64
-        "N" => if bo_int <= 3i64 { 3i64 } else { 5i64 }
-        "O" => 2i64
-        "P" => if bo_int <= 3i64 { 3i64 } else { 5i64 }
-        "S" => if bo_int <= 2i64 { 2i64 } else if bo_int <= 4i64 { 4i64 } else { 6i64 }
-        "F" | "Cl" | "Br" | "I" => 1i64
-        "Si" => 4i64
-        "Se" => 2i64
-        "As" => 3i64
+        "B" => 3i64 - chg
+        "C" | "Si" => 4i64 - abs_chg
+        "N" => if chg != 0i64 {
+            3i64 + chg
+        } else if bo_int <= 3i64 {
+            3i64
+        } else {
+            5i64
+        }
+        "P" | "As" => if chg != 0i64 && bo_int <= 4i64 {
+            3i64 + chg
+        } else {
+            (if bo_int <= 3i64 { 3i64 } else { 5i64 }) + chg
+        }
+        "O" => 2i64 + chg
+        "S" => if chg == 1i64 && bo_int <= 3i64 {
+            3i64
+        } else if chg == -1i64 && bo_int <= 1i64 {
+            1i64
+        } else {
+            (if bo_int <= 2i64 { 2i64 } else if bo_int <= 4i64 { 4i64 } else { 6i64 }) + chg
+        }
+        "F" | "Cl" | "Br" | "I" => 1i64 + chg
+        "Se" => 2i64 + chg
         _ => 0i64
     }
-    let diff = target - bo_int + a.formal_charge.to_i64()
+    if target <= 0i64 {
+        return 0u8
+    }
+    let diff = target - bo_int
     if diff > 0i64 { diff.to_u8() } else { 0u8 }
 }
 
@@ -1231,11 +1324,13 @@ pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
         parse_molfile(mf) catch {
             MolError.SyntaxError { detail } => { write_err(mut out, detail); return }
             MolError.InvalidValence { detail } => { write_err(mut out, detail); return }
+            MolError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
         }
     } else if smi_opt is .Some(sm) {
         parse_smiles(sm) catch {
             MolError.SyntaxError { detail } => { write_err(mut out, detail); return }
             MolError.InvalidValence { detail } => { write_err(mut out, detail); return }
+            MolError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
         }
     } else {
         write_err(mut out, "missing 'smiles' or 'molfile' field")
@@ -1278,6 +1373,7 @@ pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
         let qmol = parse_smiles(qs) catch {
             MolError.SyntaxError { detail } => { write_err(mut out, "invalid query SMILES: $detail"); return }
             MolError.InvalidValence { detail } => { write_err(mut out, "invalid query SMILES: $detail"); return }
+            MolError.UnsupportedElement { symbol } => { write_err(mut out, "invalid query SMILES: unsupported element $symbol"); return }
         }
         let qm_ok = has_substructure(mol, qmol)
         out.push_str(",\"substructure_match\":")
@@ -1287,6 +1383,7 @@ pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
         let cmol = parse_smiles(cs) catch {
             MolError.SyntaxError { detail } => { write_err(mut out, "invalid compare SMILES: $detail"); return }
             MolError.InvalidValence { detail } => { write_err(mut out, "invalid compare SMILES: $detail"); return }
+            MolError.UnsupportedElement { symbol } => { write_err(mut out, "invalid compare SMILES: unsupported element $symbol"); return }
         }
         let cfp = morgan_ecfp4(cmol)
         let sim = tanimoto_similarity(fp.view_of(), cfp.view_of())

@@ -6,7 +6,7 @@
   <img src="docs/assets/logo-dark.svg" alt="blood-science-kit" width="440" />
 </picture>
 
-A multi-package pure-[Blood](https://blood-lang.org) (`v0.0.28`) workspace bundling **six zero-capability (`caps: []`) libraries** for cheminformatics, genomics, clinical trial data standards, scholarly citations, MAVLink safety verification, and unit-safe clinical calculations — plus a native CLI and a single **`0`-import WebAssembly module (`124.9 KiB` Brotli)**.
+A multi-package pure-[Blood](https://blood-lang.org) (`v0.0.28`) workspace bundling **six zero-capability (`caps: []`) libraries** for cheminformatics, genomics, clinical trial data standards, scholarly citations, MAVLink safety verification, and unit-safe clinical calculations — plus a native CLI and a single **`0`-import WebAssembly module (`130.4 KiB` Brotli)**.
 
 [Live WASM Studio](https://mehdifanai.github.io/blood-science-kit/) · [Packages](#packages) · [Benchmarks](#benchmarks) · [Architecture](docs/ARCHITECTURE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
@@ -49,16 +49,16 @@ Additional workspace members:
 
 Measured on **`Windows x64`** with Blood `0.0.28` and Node.js `v24.24.0` (1,000 iterations). Zero `.wasm` binaries are committed to Git; GitHub Pages and CI build fresh modules from source. Full methodology and core-math-only Node.js/Python peer sanity numbers live in [bench/README.md](bench/README.md).
 
-- **Combined 6-package 0-import WASM (`--opt z --lto full`):** `356.6 KiB` raw (`365,204 B`) · `153.1 KiB` gzip-9 (`156,786 B`) · **`124.9 KiB` Brotli (`127,944 B`)**
+- **Combined 6-package 0-import WASM (`--opt z --lto full`):** `375.6 KiB` raw (`384,598 B`) · `160.9 KiB` gzip-9 (`164,791 B`) · **`130.4 KiB` Brotli (`133,502 B`)**
 
 | Export | Synthetic Workload | Blood WASM µs/op | Blood WASM ops/s | Native CLI (spawn + stdio) |
 | --- | --- | ---: | ---: | ---: |
-| `mol_analyze` | Aspirin + benzene substructure + Tanimoto + `3.5 KiB` SVG | `49.86` | `20,057` | `4.99 ms` |
-| `hgvs_normalize` | Homopolymer SPDI left-alignment + `CYP2C19` CPIC | `2.75` | `363,769` | `4.96 ms` |
-| `cdisc_inspect` | IBM-370 float encode + round-trip (`120.5`) | `0.90` | `1,110,864` | `5.03 ms` |
-| `csl_format` | APA 7 disambiguation + ORCID ISO 7064 Mod 11-2 | `16.16` | `61,898` | `5.24 ms` |
-| `mavlink_verify` | v2 encode + CRC-16 + decode + geofence/RTL check | `6.80` | `147,072` | `5.22 ms` |
-| `medunits_eval` | Summary (eGFR + MELD 3.0 + CHA2DS2-VASc + QTc + LEDD) | `2.41` | `415,524` | `5.35 ms` |
+| `mol_analyze` | Aspirin + benzene substructure + Tanimoto + `3.5 KiB` SVG | `50.83` | `19,675` | `5.49 ms` |
+| `hgvs_normalize` | Homopolymer SPDI left-alignment + `CYP2C19` CPIC | `2.68` | `373,343` | `5.46 ms` |
+| `cdisc_inspect` | IBM-370 float encode + round-trip (`120.5`) | `0.73` | `1,369,863` | `5.33 ms` |
+| `csl_format` | APA 7 disambiguation + ORCID ISO 7064 Mod 11-2 | `17.01` | `58,776` | `4.87 ms` |
+| `mavlink_verify` | v2 encode + CRC-16 + decode + geofence/RTL check | `7.29` | `137,225` | `5.31 ms` |
+| `medunits_eval` | Summary (eGFR + MELD 3.0 + CHA2DS2-VASc + QTc + LEDD) | `2.73` | `366,488` | `5.25 ms` |
 
 ---
 
