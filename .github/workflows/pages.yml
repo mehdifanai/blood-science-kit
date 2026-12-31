@@ -1,0 +1,58 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+      - name: Install Blood v0.0.28
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/blood-install.sh"
+          sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.28
+          if [ -x "$HOME/.blood/bin/blood" ]; then
+            echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          elif [ -x "$HOME/.local/bin/blood" ]; then
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          else
+            echo "blood binary not found after install.sh" >&2
+            exit 1
+          fi
+      - name: Copy docs and build fresh 0-import WASM into _site
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site
+          cp -R docs/. _site/
+          blood build blood_science_kit_wasm --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o _site/blood_science_kit.wasm
+          node bench/verify_wasm.mjs _site/blood_science_kit.wasm
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

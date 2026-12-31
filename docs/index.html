@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>blood-science-kit v0.1.0: Six Pure-Blood Libraries in Zero-Import WebAssembly</title>
+  <meta name="description" content="Multi-package Blood v0.0.28 workspace with six zero-capability (caps: []) scientific, clinical-informatics, scholarly-publishing, and aerospace-safety libraries running client-side in 0-import WebAssembly.">
+  <meta property="og:title" content="blood-science-kit v0.1.0: Browser WASM Studio">
+  <meta property="og:description" content="Six pure-Blood caps: [] libraries (mol, hgvs, cdisc, csl, mavlink, medunits) compiled to a single 124.9 KiB Brotli zero-import WebAssembly module.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M32 7C32 7 14 26.8 14 39.2C14 49.5 22 57 32 57C42 57 50 49.5 50 39.2C50 26.8 32 7 32 7Z" fill="currentColor"/>
+          <polygon points="32,26 40.5,31 40.5,41 32,46 23.5,41 23.5,31" fill="none" stroke="#faf8f5" stroke-width="2.6" stroke-linejoin="round"/>
+        </svg>
+        <span class="brand-name">blood-science-kit</span>
+        <span class="pill pill-accent">v0.1.0</span>
+        <span class="pill">6 × caps: []</span>
+      </div>
+      <nav class="nav" aria-label="Primary navigation">
+        <a href="#studio">Studio</a>
+        <a href="#packages">Packages</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="https://github.com/mehdifanai/blood-science-kit" rel="noopener noreferrer">GitHub</a>
+        <button type="button" id="theme-toggle" class="btn btn-sm" aria-label="Light mode (toggle color theme)">Light mode</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero" aria-labelledby="hero-heading">
+      <h1 id="hero-heading">Six Pure-Blood Scientific &amp; Safety Libraries in Zero-Import WebAssembly</h1>
+      <p class="lead">
+        Interactive browser workbench for <code>blood-science-kit</code> (Blood <code>v0.0.28</code>): cheminformatics, HGVS/SPDI genomics, SAS XPT v5/v8 &amp; Define-XML 2.1, CSL 1.0.2 citations, MAVLink v1/v2 geofencing, and unit-safe educational clinical calculators, compiled into a single <code>124.9 KiB</code> Brotli WASM module with zero host imports.
+      </p>
+      <div class="trust-strip" role="note" aria-label="Sandbox and educational disclaimer">
+        <span class="pill pill-ok" id="wasm-status">loading blood_science_kit.wasm…</span>
+        <span class="trust-copy">
+          100% client-side execution (<code>0</code> host imports, zero network transmission). Synthetic textbook fixtures only: educational reference, non-diagnostic, not flight-certified.
+        </span>
+      </div>
+    </section>
+
+    <section id="studio" class="section" aria-labelledby="studio-heading">
+      <div class="section-head">
+        <h2 id="studio-heading">6-Package WASM Studio</h2>
+        <div class="meta-inline">
+          <span class="pill" id="result-pill">idle</span>
+          <span class="mono tabular muted" id="latency-readout">—</span>
+        </div>
+      </div>
+
+      <div id="pkg-tablist" class="tablist" role="tablist" aria-label="Packages"></div>
+
+      <div class="toolbar">
+        <div id="preset-row" class="preset-row" role="group" aria-label="Synthetic presets"></div>
+        <button type="button" id="btn-run" class="btn btn-primary">Run WASM Export</button>
+      </div>
+
+      <h3 id="panel-title">Cheminformatics Kernel (OpenSMILES / Molfile V2000 &amp; V3000)</h3>
+
+      <div class="workbench-grid">
+        <div class="pane">
+          <div class="pane-head">
+            <label for="json-input" class="pane-title">JSON Input (Synthetic Fixture)</label>
+          </div>
+          <textarea
+            id="json-input"
+            class="code-editor"
+            spellcheck="false"
+            aria-label="JSON input payload"
+            placeholder="Enter JSON input for the active package export..."
+          ></textarea>
+        </div>
+
+        <div class="pane">
+          <div class="pane-head">
+            <span class="pane-title">JSON Output</span>
+            <button type="button" id="btn-copy" class="btn btn-sm">Copy JSON</button>
+          </div>
+          <pre id="json-output" class="code-output" tabindex="0" aria-live="polite">Loading zero-import WebAssembly module…</pre>
+        </div>
+      </div>
+
+      <div id="summary-line" class="summary-line" aria-live="polite"></div>
+
+      <div id="preview-wrap" class="preview-strip hidden">
+        <h3 id="preview-title">Visual Preview</h3>
+        <div id="preview-canvas" class="preview-canvas"></div>
+      </div>
+    </section>
+
+    <section id="packages" class="section" aria-labelledby="pkg-heading">
+      <div class="section-head">
+        <h2 id="pkg-heading">Workspace Packages (All <code>caps: []</code>)</h2>
+        <span class="mono muted">0 ffi · 0 allow_ffi · 0 lint findings · 41/41 tests passing</span>
+      </div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Workspace package table">
+        <table class="ledger-table">
+          <thead>
+            <tr>
+              <th scope="col">Package</th>
+              <th scope="col">WASM Export</th>
+              <th scope="col">Capabilities</th>
+              <th scope="col">Scope</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>blood_mol</code></td>
+              <td><code>mol_analyze</code></td>
+              <td><code>caps: []</code></td>
+              <td>OpenSMILES &amp; Molfile V2000/V3000 parser, SSSR, kekulization, exact mass &amp; formula, Lipinski/TPSA, ECFP4/Tanimoto, substructure search, pure-SVG 2D renderer.</td>
+            </tr>
+            <tr>
+              <td><code>blood_hgvs</code></td>
+              <td><code>hgvs_normalize</code></td>
+              <td><code>caps: []</code></td>
+              <td>HGVS 20.05 parser (<code>c.</code>, <code>g.</code>, <code>p.</code>, intronic offsets), left-aligned SPDI over <code>RefSeqCap</code>, educational CPIC star-allele lookup.</td>
+            </tr>
+            <tr>
+              <td><code>blood_cdisc</code></td>
+              <td><code>cdisc_inspect</code></td>
+              <td><code>caps: []</code></td>
+              <td>SAS XPT v5/v8 80-byte record parser, bit-exact IBM-370 float codec preserving <code>.</code> / <code>.A</code>–<code>.Z</code> / <code>._</code>, SDTM &amp; Define-XML 2.1 checks.</td>
+            </tr>
+            <tr>
+              <td><code>blood_csl</code></td>
+              <td><code>csl_format</code></td>
+              <td><code>caps: []</code></td>
+              <td>CSL 1.0.2 formatter (Vancouver, AMA, Nature, APA 7, IEEE, Chicago), RIS &amp; JATS/PubMed XML parsers, ORCID/DOI/ISSN/ISBN checksums.</td>
+            </tr>
+            <tr>
+              <td><code>blood_mavlink</code></td>
+              <td><code>mavlink_verify</code></td>
+              <td><code>caps: []</code></td>
+              <td>MAVLink v1/v2 binary codec, X.25 CRC-16 + <code>CRC_EXTRA</code>, <code>LinkCap</code>/<code>SignCap</code> effects, ray-cast geofence &amp; RTL battery reserve verifier.</td>
+            </tr>
+            <tr>
+              <td><code>blood_medunits</code></td>
+              <td><code>medunits_eval</code></td>
+              <td><code>caps: []</code></td>
+              <td>Dimensional clinical types (<code>MgPerDl</code>, <code>MmolPerL</code>, <code>Kg</code>, <code>Cm</code>, <code>Ms</code>, <code>Bpm</code>) and educational calculators (CKD-EPI 2021, MELD 3.0, CHA2DS2-VASc, QTc, LEDD).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="section" aria-labelledby="bench-heading">
+      <div class="section-head">
+        <h2 id="bench-heading">Measured WASM Footprint &amp; Throughput</h2>
+        <span class="mono muted">Windows x64 · Node.js v24.24.0 · 1,000 iters</span>
+      </div>
+      <p class="section-note">
+        Single combined 0-import WASM module containing all six libraries (built with <code>--opt z --lto full --target wasm32-unknown-unknown --emit cdylib</code>): <code>356.6 KiB</code> raw (<code>365,204 B</code>), <code>153.1 KiB</code> gzip-9 (<code>156,786 B</code>), <code>124.9 KiB</code> Brotli (<code>127,944 B</code>). Every WASM timing below includes full JSON parsing, domain computation, and JSON serialization (plus <code>3.5 KiB</code> SVG generation for <code>mol_analyze</code> and MAVLink v2 frame encoding/CRC/geofence for <code>mavlink_verify</code>).
+      </p>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Measured WASM benchmarks">
+        <table class="ledger-table">
+          <thead>
+            <tr>
+              <th scope="col">Export</th>
+              <th scope="col">Workload</th>
+              <th scope="col">WASM µs/op</th>
+              <th scope="col">WASM ops/s</th>
+              <th scope="col">Native CLI (spawn+stdio)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>mol_analyze</code></td>
+              <td>Aspirin + benzene substructure + Tanimoto + SVG</td>
+              <td class="mono tabular">49.86</td>
+              <td class="mono tabular">20,057</td>
+              <td class="mono tabular">4.99 ms</td>
+            </tr>
+            <tr>
+              <td><code>hgvs_normalize</code></td>
+              <td>Homopolymer SPDI left-align + CYP2C19 CPIC</td>
+              <td class="mono tabular">2.75</td>
+              <td class="mono tabular">363,769</td>
+              <td class="mono tabular">4.96 ms</td>
+            </tr>
+            <tr>
+              <td><code>cdisc_inspect</code></td>
+              <td>IBM-370 float encode + round-trip (<code>120.5</code>)</td>
+              <td class="mono tabular">0.90</td>
+              <td class="mono tabular">1,110,864</td>
+              <td class="mono tabular">5.03 ms</td>
+            </tr>
+            <tr>
+              <td><code>csl_format</code></td>
+              <td>APA 7 disambiguation + ORCID Mod 11-2</td>
+              <td class="mono tabular">16.16</td>
+              <td class="mono tabular">61,898</td>
+              <td class="mono tabular">5.24 ms</td>
+            </tr>
+            <tr>
+              <td><code>mavlink_verify</code></td>
+              <td>v2 encode + CRC-16 + decode + geofence/RTL</td>
+              <td class="mono tabular">6.80</td>
+              <td class="mono tabular">147,072</td>
+              <td class="mono tabular">5.22 ms</td>
+            </tr>
+            <tr>
+              <td><code>medunits_eval</code></td>
+              <td>Summary (eGFR + MELD 3.0 + CHA2DS2-VASc + QTc + LEDD)</td>
+              <td class="mono tabular">2.41</td>
+              <td class="mono tabular">415,524</td>
+              <td class="mono tabular">5.35 ms</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <p>MIT License &copy; 2026 Mehdi Fanai. Built on pre-alpha Blood <code>v0.0.28</code> with 100% synthetic/public fixtures. Educational and research reference only: non-diagnostic, not cleared for clinical prescribing or flight-critical avionics.</p>
+      <div class="footer-links">
+        <a href="https://github.com/mehdifanai/blood-acp">blood-acp</a>
+        <a href="https://github.com/mehdifanai/blood-a2a">blood-a2a</a>
+        <a href="https://github.com/mehdifanai/blood-lsp">blood-lsp</a>
+        <a href="https://github.com/mehdifanai/blood-policy">blood-policy</a>
+        <a href="https://github.com/mehdifanai/blood-fhir">blood-fhir</a>
+        <a href="https://github.com/mehdifanai/blood-edf">blood-edf</a>
+        <a href="https://github.com/mehdifanai/blood-agent-suite">blood-agent-suite</a>
+        <a href="https://github.com/mehdifanai/blood-dev-engines">blood-dev-engines</a>
+        <a href="https://github.com/mehdifanai/blood-biosignals">blood-biosignals</a>
+        <a href="https://github.com/mehdifanai/blood-science-kit">blood-science-kit</a>
+      </div>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

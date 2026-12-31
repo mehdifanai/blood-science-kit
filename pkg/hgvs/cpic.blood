@@ -1,0 +1,187 @@
+namespace blood_hgvs
+
+pub const PGX_DISCLAIMER: str = "Educational pharmacogenomics reference only — non-diagnostic, not for clinical prescribing."
+
+@derive(Show, Eq)
+pub struct PgxPhenotype {
+    pub gene: str,
+    pub diplotype: str,
+    pub allele1_func: str,
+    pub allele2_func: str,
+    pub activity_score: f64,
+    pub phenotype: str,
+    pub note: str,
+    pub disclaimer: str,
+}
+
+priv fn cyp2d6_allele(a: str) -> Option<(str, f64)> {
+    match a {
+        "*1" | "*2" => .Some(("normal", 1.0))
+        "*1xN" | "*2xN" => .Some(("increased", 2.0))
+        "*9" | "*17" | "*41" => .Some(("decreased", 0.5))
+        "*10" => .Some(("decreased", 0.25))
+        "*3" | "*4" | "*5" | "*6" => .Some(("no_function", 0.0))
+        _ => .None
+    }
+}
+
+priv fn cyp2c19_allele(a: str) -> Option<str> {
+    match a {
+        "*1" => .Some("normal")
+        "*17" => .Some("increased")
+        "*2" | "*3" | "*4" => .Some("no_function")
+        _ => .None
+    }
+}
+
+priv fn slco1b1_allele(a: str) -> Option<str> {
+    match a {
+        "*1" | "*14" | "*37" => .Some("normal")
+        "*5" | "*15" => .Some("no_function")
+        _ => .None
+    }
+}
+
+priv fn dpyd_allele(a: str) -> Option<(str, f64)> {
+    match a {
+        "*1" => .Some(("normal", 1.0))
+        "HapB3" | "c.2846A>T" => .Some(("decreased", 0.5))
+        "*2A" | "*13" => .Some(("no_function", 0.0))
+        _ => .None
+    }
+}
+
+priv fn tpmt_allele(a: str) -> Option<str> {
+    match a {
+        "*1" => .Some("normal")
+        "*2" | "*3A" | "*3B" | "*3C" | "*4" => .Some("no_function")
+        _ => .None
+    }
+}
+
+/// Deterministic educational CPIC star-allele diplotype lookup for CYP2D6, CYP2C19, SLCO1B1, DPYD, and TPMT.
+pub fn lookup_cpic_diplotype(gene: str, diplotype: str) -> Option<PgxPhenotype> {
+    let g = std.text.ascii_upper_str(gene.trim())
+    let parts = diplotype.trim().split("/")
+    if parts.len() != 2u64 {
+        return .None
+    }
+    let a1 = parts[0u64].trim()
+    let a2 = parts[1u64].trim()
+    match g {
+        "CYP2D6" => {
+            let .Some((f1, s1)) = cyp2d6_allele(a1) else { return .None }
+            let .Some((f2, s2)) = cyp2d6_allele(a2) else { return .None }
+            let total = s1 + s2
+            let ph = if total > 2.25 {
+                "Ultrarapid Metabolizer"
+            } else if total >= 1.25 {
+                "Normal Metabolizer"
+            } else if total > 0.0 {
+                "Intermediate Metabolizer"
+            } else {
+                "Poor Metabolizer"
+            }
+            .Some(PgxPhenotype {
+                gene: g,
+                diplotype: "$a1/$a2",
+                allele1_func: f1,
+                allele2_func: f2,
+                activity_score: total,
+                phenotype: ph,
+                note: "CPIC 2019 consensus activity score subset (*10 = 0.25, *9/*17/*41 = 0.5; confirm full allele table in CPIC docs).",
+                disclaimer: PGX_DISCLAIMER,
+            })
+        }
+        "CYP2C19" => {
+            let .Some(f1) = cyp2c19_allele(a1) else { return .None }
+            let .Some(f2) = cyp2c19_allele(a2) else { return .None }
+            let ph = if f1 == "increased" && f2 == "increased" {
+                "Ultrarapid Metabolizer"
+            } else if (f1 == "increased" && f2 == "normal") || (f1 == "normal" && f2 == "increased") {
+                "Rapid Metabolizer"
+            } else if f1 == "normal" && f2 == "normal" {
+                "Normal Metabolizer"
+            } else if f1 == "no_function" && f2 == "no_function" {
+                "Poor Metabolizer"
+            } else {
+                "Intermediate Metabolizer"
+            }
+            .Some(PgxPhenotype {
+                gene: g,
+                diplotype: "$a1/$a2",
+                allele1_func: f1,
+                allele2_func: f2,
+                activity_score: -1.0,
+                phenotype: ph,
+                note: "Simplified CPIC diplotype mapping (e.g., *2/*17 treated as Intermediate Metabolizer).",
+                disclaimer: PGX_DISCLAIMER,
+            })
+        }
+        "SLCO1B1" => {
+            let .Some(f1) = slco1b1_allele(a1) else { return .None }
+            let .Some(f2) = slco1b1_allele(a2) else { return .None }
+            let ph = if f1 == "normal" && f2 == "normal" {
+                "Normal Function"
+            } else if f1 == "no_function" && f2 == "no_function" {
+                "Poor Function"
+            } else {
+                "Decreased Function"
+            }
+            .Some(PgxPhenotype {
+                gene: g,
+                diplotype: "$a1/$a2",
+                allele1_func: f1,
+                allele2_func: f2,
+                activity_score: -1.0,
+                phenotype: ph,
+                note: "Educational transporter phenotype reference for statin PK discussions.",
+                disclaimer: PGX_DISCLAIMER,
+            })
+        }
+        "DPYD" => {
+            let .Some((f1, s1)) = dpyd_allele(a1) else { return .None }
+            let .Some((f2, s2)) = dpyd_allele(a2) else { return .None }
+            let total = s1 + s2
+            let ph = if total >= 2.0 {
+                "Normal Metabolizer"
+            } else if total >= 1.0 {
+                "Intermediate Metabolizer"
+            } else {
+                "Poor Metabolizer"
+            }
+            .Some(PgxPhenotype {
+                gene: g,
+                diplotype: "$a1/$a2",
+                allele1_func: f1,
+                allele2_func: f2,
+                activity_score: total,
+                phenotype: ph,
+                note: "Educational fluoropyrimidine activity-score reference (AS 0–2).",
+                disclaimer: PGX_DISCLAIMER,
+            })
+        }
+        "TPMT" => {
+            let .Some(f1) = tpmt_allele(a1) else { return .None }
+            let .Some(f2) = tpmt_allele(a2) else { return .None }
+            let ph = if f1 == "normal" && f2 == "normal" {
+                "Normal Metabolizer"
+            } else if f1 == "no_function" && f2 == "no_function" {
+                "Poor Metabolizer"
+            } else {
+                "Intermediate Metabolizer"
+            }
+            .Some(PgxPhenotype {
+                gene: g,
+                diplotype: "$a1/$a2",
+                allele1_func: f1,
+                allele2_func: f2,
+                activity_score: -1.0,
+                phenotype: ph,
+                note: "Educational thiopurine metabolizer status reference.",
+                disclaimer: PGX_DISCLAIMER,
+            })
+        }
+        _ => .None
+    }
+}

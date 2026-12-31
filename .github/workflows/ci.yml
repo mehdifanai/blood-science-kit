@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  blood-check-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+      - name: Install Blood v0.0.28
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/blood-install.sh"
+          sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.28
+          if [ -x "$HOME/.blood/bin/blood" ]; then
+            echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          elif [ -x "$HOME/.local/bin/blood" ]; then
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          else
+            echo "blood binary not found after install.sh" >&2
+            exit 1
+          fi
+      - name: Check, lint, and test (all 6 packages + pkg/verify properties)
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood --version
+          blood check --all-errors
+          blood lint
+          blood test --release
+      - name: Build and smoke-test native science_kit_cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood build science_kit_cli.main --release --opt 3 --lto full -o "$RUNNER_TEMP/science_kit_cli"
+          test -x "$RUNNER_TEMP/science_kit_cli"
+          node bench/smoke_cli.mjs "$RUNNER_TEMP/science_kit_cli"
+      - name: Build fresh 0-import WASM, verify, and benchmark (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood build blood_science_kit_wasm --opt z --lto full --target wasm32-unknown-unknown --emit cdylib -o "$RUNNER_TEMP/blood_science_kit.wasm"
+          node bench/verify_wasm.mjs "$RUNNER_TEMP/blood_science_kit.wasm"
+          node bench/bench_suite.mjs "$RUNNER_TEMP/science_kit_cli" "$RUNNER_TEMP/blood_science_kit.wasm"
+          python3 bench/peer_py.py
+      - name: Run peer Python benchmark (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 bench/peer_py.py

@@ -1,0 +1,138 @@
+namespace blood_csl
+
+test "checksums_orcid_doi_issn_isbn" {
+    // Public ISO/ORCID documentation example
+    assert validate_orcid("0000-0002-1825-0097")
+    assert validate_orcid("0000-0001-5109-3700")
+    assert !validate_orcid("0000-0002-1825-0098")
+    assert validate_orcid("0000-0002-1694-233X")
+
+    assert validate_doi("10.1038/nature12373")
+    assert validate_doi("https://doi.org/10.1056/NEJMoa2107001")
+    assert !validate_doi("10.12/bad")
+    assert !validate_doi("10.1038/has space")
+
+    assert validate_issn("0378-5955")
+    assert validate_issn("2049-3630")
+    assert !validate_issn("0378-5956")
+
+    assert validate_isbn10("0-306-40615-2")
+    assert !validate_isbn10("0-306-40615-3")
+    assert validate_isbn13("978-0-306-40615-7")
+    assert !validate_isbn13("978-0-306-40615-8")
+}
+
+test "apa7_disambiguation_and_all_six_styles" {
+    let recs: Vec<CitationRecord> = [
+        CitationRecord {
+            id: "r1",
+            rec_type: "article-journal",
+            title: "Alpha Study",
+            authors: [Author { family: "Nguyen", given: "Lin" }],
+            journal: "J Example",
+            volume: "12",
+            issue: "3",
+            page: "101-110",
+            year: "2025",
+            doi: "10.1000/alpha",
+            issn: "",
+            isbn: "",
+            orcid: "",
+        },
+        CitationRecord {
+            id: "r2",
+            rec_type: "article-journal",
+            title: "Beta Study",
+            authors: [Author { family: "Nguyen", given: "Lin" }],
+            journal: "J Example",
+            volume: "12",
+            issue: "4",
+            page: "201-210",
+            year: "2025",
+            doi: "10.1000/beta",
+            issn: "",
+            isbn: "",
+            orcid: "",
+        },
+    ]
+    let apa = format_bibliography(recs.view_of(), .Apa7)
+    assert apa.len() == 2u64
+    assert apa[0u64].year_label == "2025a"
+    assert apa[1u64].year_label == "2025b"
+    assert apa[0u64].in_text == "(Nguyen, 2025a)"
+
+    let van = format_bibliography(recs.view_of(), .Vancouver)
+    assert van[0u64].in_text == "[1]"
+    assert van[0u64].bibliography.contains("Nguyen L.")
+
+    let ama = format_bibliography(recs.view_of(), .Ama)
+    assert ama[0u64].bibliography.contains("*J Example*")
+
+    let nat = format_bibliography(recs.view_of(), .Nature)
+    assert nat[0u64].bibliography.contains("**12**")
+
+    let ieee = format_bibliography(recs.view_of(), .Ieee)
+    assert ieee[0u64].bibliography.contains("vol. 12, no. 3, pp. 101-110")
+
+    let chi = format_bibliography(recs.view_of(), .Chicago)
+    assert chi[0u64].year_label == "2025a"
+}
+
+test "ris_and_jats_xml_parsing" {
+    let ris = "TY  - JOUR\nTI  - Synthetic Trial\nAU  - Patel, Maya\nJO  - Open Sci J\nVL  - 4\nSP  - 10\nEP  - 19\nPY  - 2026\nDO  - 10.1000/synth\nER  -"
+    let r_recs = parse_ris(ris)
+    assert r_recs.len() == 1u64
+    assert r_recs[0u64].page == "10-19"
+    assert r_recs[0u64].authors[0u64].family == "Patel"
+
+    let xml = "<PubmedArticle><ArticleTitle>Demo Paper</ArticleTitle><ISOAbbreviation>Demo J</ISOAbbreviation><Volume>8</Volume><Issue>1</Issue><MedlinePgn>1-9</MedlinePgn><Year>2026</Year><Author><LastName>Kim</LastName><ForeName>Alex</ForeName></Author><ArticleId IdType=\"doi\">10.1000/demo</ArticleId></PubmedArticle>"
+    let x_recs = parse_jats_xml(xml)
+    assert x_recs.len() == 1u64
+    assert x_recs[0u64].doi == "10.1000/demo"
+    assert x_recs[0u64].authors[0u64].family == "Kim"
+}
+
+test "regression_multi_ris_utf8_sort_string_year_and_authorlist_boundary" {
+    let multi_ris = "TY  - JOUR\nTI  - First Paper\nAU  - Alice, Ann\nJO  - J1\nPY  - 2024\nSP  - 1\nER  - \nTY  - JOUR\nTI  - Second Paper\nAU  - Bob, Ben\nJO  - J2\nPY  - 2025\nSP  - 5\nER  -"
+    let parsed = parse_ris(multi_ris)
+    assert parsed.len() == 2u64
+    assert parsed[0u64].title == "First Paper" && parsed[0u64].page == "1"
+    assert parsed[1u64].title == "Second Paper" && parsed[1u64].page == "5"
+
+    let out_str_yr = format_json("{\"style\":\"apa7\",\"records\":[{\"id\":\"1\",\"title\":\"StrYr\",\"author\":[{\"family\":\"Lee\",\"given\":\"A\"}],\"issued\":{\"date-parts\":[[\"2025\"]]}}]}")
+    assert out_str_yr.contains("\"year_label\":\"2025\"") && !out_str_yr.contains("**")
+
+    let utf8_out = format_json("{\"style\":\"apa7\",\"records\":[{\"id\":\"1\",\"title\":\"Étude Alpha\",\"author\":[{\"family\":\"Nguyen\",\"given\":\"Lin\"}],\"issued\":{\"date-parts\":[[2025]]}},{\"id\":\"2\",\"title\":\"Zeta Study\",\"author\":[{\"family\":\"Nguyen\",\"given\":\"Lin\"}],\"issued\":{\"date-parts\":[[2025]]}}]}")
+    assert utf8_out.contains("\"id\":\"1\",\"in_text\":\"(Nguyen, 2025a)\"")
+    assert utf8_out.contains("\"id\":\"2\",\"in_text\":\"(Nguyen, 2025b)\"")
+
+    let xml_al = "<PubmedArticle><ArticleTitle>T</ArticleTitle><AuthorList><LastName>Wrong</LastName><Author><LastName>Right</LastName><ForeName>R</ForeName></Author></AuthorList></PubmedArticle>"
+    let x2 = parse_jats_xml(xml_al)
+    assert x2[0u64].authors.len() == 1u64 && x2[0u64].authors[0u64].family == "Right"
+}
+
+test "verify_property_orcid_generated_and_single_digit_mutation" {
+    verify.property(.{ seed: 202641u64, trials: 150u64, name: "orcid_iso7064" }) { mut t =>
+        let body: str = ""
+        for _ in 0u64..15u64 {
+            let db = (48u64 + t.pick(10u64)).to_u8()
+            if db < 128u8 {
+                std.text.push_byte(mut body, db)
+            }
+        }
+        let .Some(chk) = orcid_check_char(body) else { return false }
+        let full = body.clone()
+        if chk < 128u8 {
+            std.text.push_byte(mut full, chk)
+        }
+        let ok = validate_orcid(full)
+        // Flip check digit
+        let bad_chk: u8 = if chk == 88u8 { 48u8 } else if chk == 57u8 { 88u8 } else { chk + 1u8 }
+        let bad = body.clone()
+        if bad_chk < 128u8 {
+            std.text.push_byte(mut bad, bad_chk)
+        }
+        let rejected = !validate_orcid(bad)
+        ok && rejected
+    }
+}

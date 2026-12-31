@@ -1,0 +1,227 @@
+#!/usr/bin/env node
+/**
+ * Verifies the freestanding zero-import WASM module (`blood_science_kit.wasm`):
+ *   - Asserts `WebAssembly.Module.imports(mod).length === 0`
+ *   - Verifies all 6 C-ABI exports exist
+ *   - Tests valid, error, UTF-8, and forced small-buffer resize (-required_len) paths
+ *   - Prints raw, gzip (level 9), and brotli sizes
+ */
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+
+const wasmPath = path.resolve(
+  process.argv[2] || path.join(import.meta.dirname, "..", ".blood-db", "blood_science_kit.wasm")
+);
+const bytes = fs.readFileSync(wasmPath);
+const mod = await WebAssembly.compile(bytes);
+const imports = WebAssembly.Module.imports(mod);
+if (imports.length !== 0) {
+  throw new Error(`Expected 0 WASM host imports, got ${imports.length}: ${JSON.stringify(imports)}`);
+}
+
+const inst = await WebAssembly.instantiate(mod, {});
+inst.exports.__wasm_call_ctors?.();
+const { memory, blood_alloc, blood_free } = inst.exports;
+const requiredExports = [
+  "mol_analyze",
+  "hgvs_normalize",
+  "cdisc_inspect",
+  "csl_format",
+  "mavlink_verify",
+  "medunits_eval",
+];
+for (const name of requiredExports) {
+  if (typeof inst.exports[name] !== "function") {
+    throw new Error(`Missing required WASM export: ${name}`);
+  }
+}
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function callExport(name, payload, initialOutCap = 4096) {
+  const fn = inst.exports[name];
+  const raw = typeof payload === "string" ? payload : JSON.stringify(payload);
+  const inBytes = enc.encode(raw);
+  const inPtr = blood_alloc(inBytes.length || 1, 16) >>> 0;
+  let outCap = initialOutCap;
+  let outPtr = blood_alloc(outCap, 16) >>> 0;
+  new Uint8Array(memory.buffer).set(inBytes, inPtr);
+  let n = fn(inPtr, inBytes.length, outPtr, outCap);
+  let resized = false;
+  if (n < 0) {
+    resized = true;
+    blood_free(outPtr, outCap);
+    outCap = -n + 64;
+    outPtr = blood_alloc(outCap, 16) >>> 0;
+    n = fn(inPtr, inBytes.length, outPtr, outCap);
+  }
+  const text = n > 0 ? dec.decode(new Uint8Array(memory.buffer, outPtr, n)) : "";
+  blood_free(inPtr, inBytes.length || 1);
+  blood_free(outPtr, outCap);
+  return { data: JSON.parse(text), bytesWritten: n, resized };
+}
+
+// 1. mol_analyze: valid aspirin + substructure + Tanimoto + forced tiny-buffer resize
+const molAsp = callExport(
+  "mol_analyze",
+  { smiles: "CC(=O)Oc1ccccc1C(=O)O", query: "c1ccccc1", compare: "CC(=O)Oc1ccccc1C(=O)O" },
+  16
+);
+const molBad = callExport("mol_analyze", { smiles: "C1CCC" });
+const molUtf8 = callExport("mol_analyze", { smiles: "CCO€" });
+
+// 2. hgvs_normalize: intronic HGVS, repeat homopolymer SPDI, CPIC lookup, error
+const hgvsIntronic = callExport("hgvs_normalize", { hgvs: "NM_000001.1:c.100+1G>T" });
+const hgvsSpdi = callExport("hgvs_normalize", {
+  seq_id: "NC_SYNTH.1",
+  ref_seq: "ATCGGGGAT",
+  pos0: 6,
+  deleted: "G",
+  inserted: "",
+  gene: "CYP2C19",
+  diplotype: "*2/*17",
+});
+const hgvsBad = callExport("hgvs_normalize", { hgvs: "x.bad" });
+
+// 3. cdisc_inspect: synthetic XPT v5 + Define-XML 2.1 demo, IBM-370 .A missing, roundtrip, error
+const cdiscDemo = callExport("cdisc_inspect", { op: "demo" }, 16);
+const cdiscMiss = callExport("cdisc_inspect", { op: "ibm370", hex: "4100000000000000" });
+const cdiscNum = callExport("cdisc_inspect", { op: "ibm370", value: 120.5 });
+const cdiscBad = callExport("cdisc_inspect", { op: "xpt_hex", xpt_hex: "ZZZZ" });
+
+// 4. csl_format: APA 7 disambiguation + checksums + RIS + UTF-8 title
+const cslApa = callExport(
+  "csl_format",
+  {
+    style: "apa7",
+    format: "csl_json",
+    records: [
+      {
+        id: "a",
+        title: "Étude Alpha",
+        author: [{ family: "Nguyen", given: "Lin" }],
+        "container-title": "Open Sci J",
+        volume: "10",
+        issue: "2",
+        page: "1-9",
+        issued: { "date-parts": [[2025]] },
+        DOI: "10.1000/alpha",
+      },
+      {
+        id: "b",
+        title: "Zeta Analysis",
+        author: [{ family: "Nguyen", given: "Lin" }],
+        "container-title": "Open Sci J",
+        volume: "10",
+        issue: "3",
+        page: "10-18",
+        issued: { "date-parts": [[2025]] },
+        DOI: "10.1000/beta",
+      },
+    ],
+    orcid: "0000-0002-1825-0097",
+    doi: "10.1038/nature12373",
+    issn: "0378-5955",
+    isbn: "978-0-306-40615-7",
+  },
+  16
+);
+const cslBad = callExport("csl_format", "{bad-json");
+
+// 5. mavlink_verify: safe + exclusion violation + invalid frame hex
+const mavSafe = callExport("mavlink_verify", {
+  lat: 41.258,
+  lon: -95.94,
+  alt_m: 50,
+  battery_pct: 60,
+  exclusions: [[
+    { lat: 41.262, lon: -95.945 },
+    { lat: 41.262, lon: -95.941 },
+    { lat: 41.265, lon: -95.941 },
+    { lat: 41.265, lon: -95.945 },
+  ]],
+});
+const mavExc = callExport("mavlink_verify", {
+  lat: 41.263,
+  lon: -95.943,
+  alt_m: 50,
+  battery_pct: 80,
+  exclusions: [[
+    { lat: 41.262, lon: -95.945 },
+    { lat: 41.262, lon: -95.941 },
+    { lat: 41.265, lon: -95.941 },
+    { lat: 41.265, lon: -95.945 },
+  ]],
+});
+const mavBad = callExport("mavlink_verify", { frame_hex: "not-hex" });
+
+// 6. medunits_eval: summary + out-of-range error + negative glucose + bad sex
+const medSum = callExport("medunits_eval", { op: "summary", sex: "female", age_years: 70 });
+const medBad = callExport("medunits_eval", { op: "egfr", creatinine_mg_dl: -2 });
+const medNegGluc = callExport("medunits_eval", { op: "convert", glucose_mmol_l: -5 });
+const medBadSex = callExport("medunits_eval", { op: "egfr", sex: "unknown", age_years: 50, creatinine_mg_dl: 1.0 });
+
+// Regression checks across packages
+const molSelfLoop = callExport("mol_analyze", { smiles: "C11" });
+const molCaff = callExport("mol_analyze", { smiles: "Cn1cnc2c1c(=O)n(C)c(=O)n2C" });
+const hgvsOob = callExport("hgvs_normalize", { hgvs: "c.999A>G", ref_seq: "ACGT" });
+const cslMultiRis = callExport("csl_format", {
+  style: "apa7",
+  format: "ris",
+  input: "TY  - JOUR\nTI  - First Paper\nAU  - Alice, Ann\nJO  - J1\nPY  - 2024\nSP  - 1\nER  - \nTY  - JOUR\nTI  - Second Paper\nAU  - Bob, Ben\nJO  - J2\nPY  - 2025\nSP  - 5\nER  -",
+});
+const mavBadLat = callExport("mavlink_verify", { lat: 999999, lon: 0, alt_m: 10, battery_pct: 80 });
+
+const checks = [
+  ["mol_valid_aspirin_resize", molAsp.resized && molAsp.data.ok === true && molAsp.data.formula === "C9H8O4" && molAsp.data.substructure_match === true && Math.abs(molAsp.data.tanimoto - 1.0) < 1e-6 && molAsp.data.svg.includes("<svg ")],
+  ["mol_unclosed_ring_err", molBad.data.ok === false],
+  ["mol_self_loop_rejected", molSelfLoop.data.ok === false],
+  ["mol_caffeine_tpsa_61_82", molCaff.data.ok === true && Math.abs(molCaff.data.tpsa - 61.82) < 1e-2],
+  ["mol_utf8_err_no_trap", molUtf8.data.ok === false],
+  ["hgvs_intronic_parsed", hgvsIntronic.data.ok === true && hgvsIntronic.data.parsed.offset_start === 1],
+  ["hgvs_spdi_left_aligned_and_cpic", hgvsSpdi.data.ok === true && hgvsSpdi.data.spdi === "NC_SYNTH.1:3:G:" && hgvsSpdi.data.cpic.phenotype === "Intermediate Metabolizer"],
+  ["hgvs_bad_syntax_err", hgvsBad.data.ok === false],
+  ["hgvs_oob_err_not_swallowed", hgvsOob.data.ok === false],
+  ["cdisc_demo_resize_valid", cdiscDemo.resized && cdiscDemo.data.ok === true && cdiscDemo.data.dataset.rows.length === 2 && cdiscDemo.data.define_xml_report.valid === true],
+  ["cdisc_ibm370_missing_dot_A", cdiscMiss.data.ok === true && cdiscMiss.data.missing === ".A"],
+  ["cdisc_ibm370_roundtrip_120_5", cdiscNum.data.ok === true && Math.abs(cdiscNum.data.roundtrip - 120.5) < 1e-9],
+  ["cdisc_bad_hex_err", cdiscBad.data.ok === false],
+  ["csl_apa7_disambig_utf8_checksums_resize", cslApa.resized && cslApa.data.ok === true && cslApa.data.entries[0].year_label === "2025a" && cslApa.data.entries[1].year_label === "2025b" && cslApa.data.entries[0].bibliography.includes("Étude Alpha") && cslApa.data.entries[1].bibliography.includes("Zeta Analysis") && cslApa.data.checksums.orcid === true && cslApa.data.checksums.doi === true && cslApa.data.checksums.issn === true && cslApa.data.checksums.isbn === true],
+  ["csl_multi_record_ris", cslMultiRis.data.ok === true && cslMultiRis.data.count === 2],
+  ["csl_bad_json_err", cslBad.data.ok === false],
+  ["mavlink_safe_v2", mavSafe.data.ok === true && mavSafe.data.version === "v2" && mavSafe.data.geofence.safe === true],
+  ["mavlink_exclusion_caught", mavExc.data.ok === true && mavExc.data.geofence.safe === false && mavExc.data.geofence.inside_exclusion === true],
+  ["mavlink_bad_lat_rejected", mavBadLat.data.ok === false],
+  ["mavlink_bad_hex_err", mavBad.data.ok === false],
+  ["medunits_summary_ledd_disclaimer", medSum.data.ok === true && medSum.data.ledd_mg === 650 && medSum.data.disclaimer.includes("non-diagnostic")],
+  ["medunits_neg_creatinine_err", medBad.data.ok === false],
+  ["medunits_neg_glucose_err", medNegGluc.data.ok === false],
+  ["medunits_bad_sex_err", medBadSex.data.ok === false],
+];
+
+const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+if (failed.length > 0) {
+  console.error(`[FAIL] WASM checks failed: ${failed.join(", ")}`);
+  console.error({ molAsp, molBad, molUtf8, hgvsIntronic, hgvsSpdi, cdiscDemo, cdiscMiss, cdiscNum, cslApa, mavSafe, mavExc, medSum });
+  process.exit(1);
+}
+
+const gz = zlib.gzipSync(bytes, { level: 9 }).length;
+const br = zlib.brotliCompressSync(bytes).length;
+console.log(JSON.stringify({
+  ok: true,
+  wasm: path.basename(wasmPath),
+  imports: imports.length,
+  exports: requiredExports,
+  checksPassed: checks.length,
+  sizeBytes: {
+    raw: bytes.length,
+    gzip: gz,
+    brotli: br,
+    rawKiB: Number((bytes.length / 1024).toFixed(1)),
+    gzipKiB: Number((gz / 1024).toFixed(1)),
+    brotliKiB: Number((br / 1024).toFixed(1)),
+  },
+}, null, 2));

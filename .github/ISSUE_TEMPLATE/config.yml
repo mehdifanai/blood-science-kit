@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and Ideas
+    url: https://github.com/mehdifanai/blood-science-kit/discussions
+    about: Ask usage questions, share benchmarks, or propose additions in GitHub Discussions.
+  - name: Security Vulnerability
+    url: https://github.com/mehdifanai/blood-science-kit/blob/main/SECURITY.md
+    about: Report parser, WASM C-ABI, or escaping vulnerabilities privately via SECURITY.md.

@@ -1,0 +1,225 @@
+namespace blood_mavlink
+
+test "mavlink_v1_heartbeat_roundtrip" {
+    let hb = HeartbeatMsg {
+        custom_mode: 4u32,
+        mav_type: 2u8,
+        autopilot: 3u8,
+        base_mode: 0x81u8,
+        system_status: 4u8,
+        mavlink_version: 3u8,
+    }
+    let pl = encode_heartbeat_payload(hb)
+    let frame = encode_v1(7u8, 1u8, 1u8, MSG_HEARTBEAT, pl.view_of())?
+    assert frame.len() == 17u64
+    let pkt = decode_packet(frame.view_of())?
+    assert pkt.version == .V1
+    assert pkt.msg_id == 0u32
+    assert pkt.seq == 7u8
+    assert !pkt.signed
+    if pkt.payload is .Heartbeat { msg } {
+        assert msg.custom_mode == 4u32
+        assert msg.autopilot == 3u8
+        assert msg.system_status == 4u8
+    } else {
+        assert false
+    }
+}
+
+test "mavlink_v2_trailing_zero_truncation_and_signing" {
+    let pos = GlobalPositionIntMsg {
+        time_boot_ms: 5000u32,
+        lat_e7: 412580000i32,
+        lon_e7: -959400000i32,
+        alt_mm: 65000i32,
+        relative_alt_mm: 65000i32,
+        vx_cms: 0i16,
+        vy_cms: 0i16,
+        vz_cms: 0i16,
+        hdg_cdeg: 0u16,
+    }
+    let pl = encode_global_position_payload(pos)
+    let frame = provide { EducationalTagSignCap(0xA55Au64) } {
+        encode_v2(3u8, 2u8, 1u8, MSG_GLOBAL_POSITION_INT, 0u8, MAVLINK_IFLAG_SIGNED, pl.view_of(), 0u8, 12345u64)?
+    }
+    // 28-byte payload: relative_alt_mm = 65000 (0x0000FDE8) has 2 trailing zero bytes
+    // plus vx/vy/vz/hdg (8 bytes) = 10 trailing zero bytes -> wire length 18
+    assert frame[1u64] == 18u8
+    let pkt = decode_packet(frame.view_of())?
+    assert pkt.version == .V2
+    assert pkt.signed
+    assert pkt.payload_len_wire == 18u8
+    if pkt.payload is .GlobalPositionInt { msg } {
+        assert msg.lat_e7 == 412580000i32
+        assert msg.lon_e7 == -959400000i32
+        assert msg.hdg_cdeg == 0u16
+    } else {
+        assert false
+    }
+    // Flip a byte and verify BadCrc
+    let bad = frame.clone()
+    bad[10u64] = bad[10u64] ^ 0xFFu8
+    let failed = try {
+        let _ = decode_packet(bad.view_of())?
+        false
+    } catch {
+        MavError.BadCrc { .. } => true
+        MavError.BadSignature { .. } => false
+        MavError.Truncated { .. } => false
+        MavError.BadMagic { .. } => false
+        MavError.UnsupportedMessage { .. } => false
+        MavError.InvalidField { .. } => false
+    }
+    assert failed
+}
+
+test "regression_mavlink_signcap_verification_and_coord_bounds" {
+    let pos = GlobalPositionIntMsg {
+        time_boot_ms: 100u32,
+        lat_e7: 412580000i32,
+        lon_e7: -959400000i32,
+        alt_mm: 50000i32,
+        relative_alt_mm: 50000i32,
+        vx_cms: 0i16,
+        vy_cms: 0i16,
+        vz_cms: 0i16,
+        hdg_cdeg: 0u16,
+    }
+    let pl = encode_global_position_payload(pos)
+    // UnsignedSignCap must refuse MAVLINK_IFLAG_SIGNED
+    let refused = provide { UnsignedSignCap } {
+        try {
+            let _ = encode_v2(1u8, 1u8, 1u8, MSG_GLOBAL_POSITION_INT, 0u8, MAVLINK_IFLAG_SIGNED, pl.view_of(), 0u8, 1u64)?
+            false
+        } catch {
+            MavError.InvalidField { .. } => true
+            MavError.Truncated { .. } => false
+            MavError.BadMagic { .. } => false
+            MavError.BadCrc { .. } => false
+            MavError.BadSignature { .. } => false
+            MavError.UnsupportedMessage { .. } => false
+        }
+    }
+    assert refused
+
+    // Valid signature passes with matching key, fails BadSignature with wrong key
+    let signed_frame = provide { EducationalTagSignCap(0xBEEFu64) } {
+        encode_v2(1u8, 1u8, 1u8, MSG_GLOBAL_POSITION_INT, 0u8, MAVLINK_IFLAG_SIGNED, pl.view_of(), 0u8, 42u64)?
+    }
+    let verified_ok = provide { EducationalTagSignCap(0xBEEFu64) } {
+        decode_packet_verified(signed_frame.view_of())?
+    }
+    assert verified_ok.signed
+    let verified_bad = provide { EducationalTagSignCap(0xDEADu64) } {
+        try {
+            let _ = decode_packet_verified(signed_frame.view_of())?
+            false
+        } catch {
+            MavError.BadSignature { .. } => true
+            MavError.Truncated { .. } => false
+            MavError.BadMagic { .. } => false
+            MavError.BadCrc { .. } => false
+            MavError.UnsupportedMessage { .. } => false
+            MavError.InvalidField { .. } => false
+        }
+    }
+    assert verified_bad
+
+    assert verify_json("{\"lat\":999999,\"lon\":0,\"alt_m\":10}").contains("\"ok\":false")
+    assert verify_json("{\"lat\":41.2,\"lon\":-95.9,\"alt_m\":9999999}").contains("\"ok\":false")
+}
+
+test "mavlink_geofence_and_rtl_safety" {
+    let inc: Vec<GeoPoint> = [
+        GeoPoint { lat_deg: 0.0, lon_deg: 0.0 },
+        GeoPoint { lat_deg: 0.0, lon_deg: 0.02 },
+        GeoPoint { lat_deg: 0.02, lon_deg: 0.02 },
+        GeoPoint { lat_deg: 0.02, lon_deg: 0.0 },
+    ]
+    let exc: Vec<GeoPoint> = [
+        GeoPoint { lat_deg: 0.008, lon_deg: 0.008 },
+        GeoPoint { lat_deg: 0.008, lon_deg: 0.012 },
+        GeoPoint { lat_deg: 0.012, lon_deg: 0.012 },
+        GeoPoint { lat_deg: 0.012, lon_deg: 0.008 },
+    ]
+    let spec = GeofenceSpec {
+        inclusion: inc,
+        exclusions: [exc],
+        min_alt_m: 10.0,
+        max_alt_m: 120.0,
+        home: GeoPoint { lat_deg: 0.002, lon_deg: 0.002 },
+        cruise_speed_mps: 12.0,
+        reserve_pct: 20.0,
+        max_range_m: 5000.0,
+    }
+    let ok = verify_geofence_and_rtl(GeoPoint { lat_deg: 0.004, lon_deg: 0.004 }, 50.0, 60.0, spec)
+    assert ok.safe
+    let in_hole = verify_geofence_and_rtl(GeoPoint { lat_deg: 0.010, lon_deg: 0.010 }, 50.0, 80.0, spec)
+    assert !in_hole.safe && in_hole.inside_exclusion
+    let low_bat = verify_geofence_and_rtl(GeoPoint { lat_deg: 0.004, lon_deg: 0.004 }, 50.0, 10.0, spec)
+    assert !low_bat.safe && !low_bat.battery_ok
+}
+
+test "mavlink_link_cap_recording" {
+    let hb = HeartbeatMsg { custom_mode: 0u32, mav_type: 2u8, autopilot: 3u8, base_mode: 0u8, system_status: 4u8, mavlink_version: 3u8 }
+    let pl = encode_heartbeat_payload(hb)
+    let frame = encode_v1(0u8, 1u8, 1u8, MSG_HEARTBEAT, pl.view_of())?
+    let cnt = provide { RecordingLinkCap } {
+        transmit_frame(frame.view_of())
+        transmit_frame(frame.view_of())
+        LinkCap.sent_count()
+    }
+    assert cnt == 2u64
+}
+
+test "verify_property_crc_catches_single_bit_flips" {
+    verify.property(.{ seed: 202621u64, trials: 150u64, name: "mavlink_crc_single_bit" }) { mut t =>
+        let seq = t.pick(256u64).to_u8()
+        let sysid = (1u64 + t.pick(250u64)).to_u8()
+        let cm = t.pick(100000u64).to_u32()
+        let pl = encode_heartbeat_payload(HeartbeatMsg {
+            custom_mode: cm,
+            mav_type: 2u8,
+            autopilot: 3u8,
+            base_mode: 0x80u8,
+            system_status: 4u8,
+            mavlink_version: 3u8,
+        })
+        let frame = encode_v1(seq, sysid, 1u8, MSG_HEARTBEAT, pl.view_of()) catch {
+            MavError.Truncated { .. } => return false
+            MavError.BadMagic { .. } => return false
+            MavError.BadCrc { .. } => return false
+            MavError.BadSignature { .. } => return false
+            MavError.UnsupportedMessage { .. } => return false
+            MavError.InvalidField { .. } => return false
+        }
+        let idx = 1u64 + t.pick(frame.len() - 1u64)
+        let bit = (1u64 << t.pick(8u64)).to_u8()
+        frame[idx] = frame[idx] ^ bit
+        try {
+            let _ = decode_packet(frame.view_of())?
+            false
+        } catch {
+            MavError.BadCrc { .. } => true
+            MavError.BadSignature { .. } => true
+            MavError.Truncated { .. } => true
+            MavError.BadMagic { .. } => true
+            MavError.UnsupportedMessage { .. } => true
+            MavError.InvalidField { .. } => true
+        }
+    }
+}
+
+test "verify_property_geofence_exterior_always_unsafe" {
+    verify.property(.{ seed: 202622u64, trials: 150u64, name: "geofence_exterior" }) { mut t =>
+        let box: Vec<GeoPoint> = [
+            GeoPoint { lat_deg: 10.0, lon_deg: 10.0 },
+            GeoPoint { lat_deg: 10.0, lon_deg: 11.0 },
+            GeoPoint { lat_deg: 11.0, lon_deg: 11.0 },
+            GeoPoint { lat_deg: 11.0, lon_deg: 10.0 },
+        ]
+        let lat = 12.0 + t.pick(50u64).to_f64() * 0.1
+        let lon = 12.0 + t.pick(50u64).to_f64() * 0.1
+        !point_in_polygon(GeoPoint { lat_deg: lat, lon_deg: lon }, box.view_of())
+    }
+}

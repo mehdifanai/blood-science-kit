@@ -1,0 +1,712 @@
+namespace blood_csl
+
+pub const VERSION: str = "0.1.0"
+
+@derive(Show, Eq)
+pub struct Author {
+    pub family: str,
+    pub given: str,
+}
+
+@derive(Show, Eq)
+pub struct CitationRecord {
+    pub id: str,
+    pub rec_type: str,
+    pub title: str,
+    pub authors: Vec<Author>,
+    pub journal: str,
+    pub volume: str,
+    pub issue: str,
+    pub page: str,
+    pub year: str,
+    pub doi: str,
+    pub issn: str,
+    pub isbn: str,
+    pub orcid: str,
+}
+
+@derive(Copy, Show, Eq)
+pub enum CitationStyle {
+    Vancouver,
+    Ama,
+    Nature,
+    Apa7,
+    Ieee,
+    Chicago,
+}
+
+@derive(Show, Eq)
+pub struct FormattedEntry {
+    pub id: str,
+    pub in_text: str,
+    pub bibliography: str,
+    pub year_label: str,
+}
+
+pub fn parse_style(s: str) -> CitationStyle {
+    match std.text.ascii_lower_str(s.trim()) {
+        "vancouver" => .Vancouver
+        "ama" => .Ama
+        "nature" => .Nature
+        "apa" | "apa7" | "apa-7" => .Apa7
+        "ieee" => .Ieee
+        "chicago" => .Chicago
+        _ => .Vancouver
+    }
+}
+
+priv fn empty_record(id: str) -> CitationRecord {
+    CitationRecord {
+        id: id.clone(),
+        rec_type: "article-journal",
+        title: "",
+        authors: [],
+        journal: "",
+        volume: "",
+        issue: "",
+        page: "",
+        year: "",
+        doi: "",
+        issn: "",
+        isbn: "",
+        orcid: "",
+    }
+}
+
+priv fn initials_of(given: str, with_dots: bool) -> str {
+    let out: str = ""
+    let parts = given.trim().split(" ")
+    for p in parts {
+        let t = p.trim()
+        if !t.is_empty() {
+            let b = t.byte(0u64)
+            if b < 128u8 {
+                if !out.is_empty() && with_dots {
+                    out.push(" ")
+                }
+                std.text.push_byte(mut out, std.text.ascii_upper(b))
+                if with_dots {
+                    out.push(".")
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn format_authors(authors: [Author], style: CitationStyle) -> str {
+    let n = authors.len()
+    if n == 0u64 {
+        return "Anonymous"
+    }
+    let out: str = ""
+    match style {
+        .Vancouver | .Ama => {
+            let max_show: u64 = if n > 6u64 { 6u64 } else { n }
+            for i in 0u64..max_show {
+                if i > 0u64 { out.push(", ") }
+                let a = authors[i]
+                let ini = initials_of(a.given, false)
+                out.push(a.family)
+                if !ini.is_empty() {
+                    out.push(" ")
+                    out.push(ini)
+                }
+            }
+            if n > 6u64 { out.push(", et al") }
+        }
+        .Nature => {
+            let max_show: u64 = if n > 5u64 { 1u64 } else { n }
+            for i in 0u64..max_show {
+                if i > 0u64 {
+                    if i + 1u64 == max_show { out.push(" & ") } else { out.push(", ") }
+                }
+                let a = authors[i]
+                let ini = initials_of(a.given, true)
+                out.push(a.family)
+                if !ini.is_empty() {
+                    out.push(", ")
+                    out.push(ini)
+                }
+            }
+            if n > 5u64 { out.push(" et al.") }
+        }
+        .Apa7 => {
+            let max_show: u64 = if n > 20u64 { 19u64 } else { n }
+            for i in 0u64..max_show {
+                if i > 0u64 {
+                    if n <= 20u64 && i + 1u64 == n {
+                        out.push(", & ")
+                    } else {
+                        out.push(", ")
+                    }
+                }
+                let a = authors[i]
+                let ini = initials_of(a.given, true)
+                out.push(a.family)
+                if !ini.is_empty() {
+                    out.push(", ")
+                    out.push(ini)
+                }
+            }
+            if n > 20u64 {
+                let last = authors[n - 1u64]
+                out.push(", ... ")
+                out.push(last.family)
+                let ini = initials_of(last.given, true)
+                if !ini.is_empty() {
+                    out.push(", ")
+                    out.push(ini)
+                }
+            }
+        }
+        .Ieee => {
+            if n > 6u64 {
+                let a0 = authors[0u64]
+                let ini = initials_of(a0.given, true)
+                if !ini.is_empty() {
+                    out.push(ini)
+                    out.push(" ")
+                }
+                out.push(a0.family)
+                out.push(" et al.")
+            } else {
+                for i in 0u64..n {
+                    if i > 0u64 {
+                        if n == 2u64 {
+                            out.push(" and ")
+                        } else if i + 1u64 == n {
+                            out.push(", and ")
+                        } else {
+                            out.push(", ")
+                        }
+                    }
+                    let a = authors[i]
+                    let ini = initials_of(a.given, true)
+                    if !ini.is_empty() {
+                        out.push(ini)
+                        out.push(" ")
+                    }
+                    out.push(a.family)
+                }
+            }
+        }
+        .Chicago => {
+            let a0 = authors[0u64]
+            out.push(a0.family)
+            if !a0.given.is_empty() {
+                out.push(", ")
+                out.push(a0.given)
+            }
+            if n > 10u64 {
+                out.push(", et al.")
+            } else {
+                for i in 1u64..n {
+                    if i + 1u64 == n {
+                        out.push(", and ")
+                    } else {
+                        out.push(", ")
+                    }
+                    let a = authors[i]
+                    if !a.given.is_empty() {
+                        out.push(a.given)
+                        out.push(" ")
+                    }
+                    out.push(a.family)
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn fold_sort_key(s: str) -> str {
+    let out: str = ""
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b < 128u8 {
+            std.text.push_byte(mut out, std.text.ascii_lower(b))
+            i += 1u64
+        } else if b == 0xC3u8 && i + 1u64 < n {
+            // Fold UTF-8 Latin-1 Supplement (U+00C0..U+00FF) accents to base ASCII lowercase for collation
+            let c2 = s.byte(i + 1u64)
+            let folded: u8 = if (c2 >= 0x80u8 && c2 <= 0x85u8) || (c2 >= 0xA0u8 && c2 <= 0xA5u8) {
+                97u8 // a
+            } else if c2 == 0x87u8 || c2 == 0xA7u8 {
+                99u8 // c
+            } else if (c2 >= 0x88u8 && c2 <= 0x8Bu8) || (c2 >= 0xA8u8 && c2 <= 0xABu8) {
+                101u8 // e
+            } else if (c2 >= 0x8Cu8 && c2 <= 0x8Fu8) || (c2 >= 0xACu8 && c2 <= 0xAFu8) {
+                105u8 // i
+            } else if c2 == 0x91u8 || c2 == 0xB1u8 {
+                110u8 // n
+            } else if (c2 >= 0x92u8 && c2 <= 0x96u8) || (c2 >= 0xB2u8 && c2 <= 0xB6u8) {
+                111u8 // o
+            } else if (c2 >= 0x99u8 && c2 <= 0x9Cu8) || (c2 >= 0xB9u8 && c2 <= 0xBCu8) {
+                117u8 // u
+            } else if c2 == 0x9Du8 || c2 == 0xBDu8 || c2 == 0xBFu8 {
+                121u8 // y
+            } else {
+                c2
+            }
+            if folded < 128u8 {
+                std.text.push_byte(mut out, folded)
+            }
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    out
+}
+
+priv fn author_sort_key(r: CitationRecord) -> str {
+    let first = if r.authors.len() > 0u64 { r.authors[0u64].family } else { "zzz" }
+    fold_sort_key("$first|${r.year}|${r.title}")
+}
+
+priv fn disambig_group_key(r: CitationRecord) -> str {
+    let first = if r.authors.len() > 0u64 { r.authors[0u64].family } else { "Anonymous" }
+    let second = if r.authors.len() == 2u64 { r.authors[1u64].family } else if r.authors.len() > 2u64 { "etal" } else { "" }
+    fold_sort_key("$first|$second|${r.year}")
+}
+
+priv fn disambig_suffix(idx: u64) -> str {
+    let s: str = ""
+    let ch = (97u64 + (idx % 26u64)).to_u8()
+    std.text.push_byte(mut s, ch)
+    s
+}
+
+/// Format a bibliography with deterministic ordering and author-year disambiguation suffixes (`2025a`/`2025b`).
+pub fn format_bibliography(records: [CitationRecord], style: CitationStyle) -> Vec<FormattedEntry> {
+    let ordered: Vec<CitationRecord> = records.to_vec()
+    let is_author_year = style == .Apa7 || style == .Chicago
+    if is_author_year {
+        ordered.sort_by { a, b =>
+            let ka = author_sort_key(a)
+            let kb = author_sort_key(b)
+            if ka < kb { .Less } else if ka > kb { .Greater } else { .Equal }
+        }
+    }
+    // Count group sizes for author-year disambiguation
+    let group_counts: Map<str, u64> = Map.new()
+    for r in ordered {
+        let gk = disambig_group_key(r)
+        let cur = group_counts.lookup(gk) ?? 0u64
+        group_counts.insert(gk, cur + 1u64)
+    }
+    let group_seen: Map<str, u64> = Map.new()
+    let out: Vec<FormattedEntry> = []
+    for i in 0u64..ordered.len() {
+        let r = ordered[i]
+        let gk = disambig_group_key(r)
+        let total = group_counts.lookup(gk) ?? 1u64
+        let seen_i = group_seen.lookup(gk) ?? 0u64
+        group_seen.insert(gk, seen_i + 1u64)
+        let yr = if !r.year.is_empty() { r.year.clone() } else { "n.d." }
+        let yr_lbl = if is_author_year && total > 1u64 {
+            "$yr${disambig_suffix(seen_i)}"
+        } else {
+            yr.clone()
+        }
+        let num = i + 1u64
+        let authors_str = format_authors(r.authors.view_of(), style)
+        let first_fam = if r.authors.len() > 0u64 { r.authors[0u64].family } else { "Anonymous" }
+        let in_text = match style {
+            .Vancouver | .Ama | .Ieee => "[$num]"
+            .Nature => "^$num"
+            .Apa7 => {
+                if r.authors.len() == 2u64 {
+                    "($first_fam & ${r.authors[1u64].family}, $yr_lbl)"
+                } else if r.authors.len() > 2u64 {
+                    "($first_fam et al., $yr_lbl)"
+                } else {
+                    "($first_fam, $yr_lbl)"
+                }
+            }
+            .Chicago => {
+                if r.authors.len() > 3u64 {
+                    "($first_fam et al. $yr_lbl)"
+                } else if r.authors.len() == 2u64 {
+                    "($first_fam and ${r.authors[1u64].family} $yr_lbl)"
+                } else {
+                    "($first_fam $yr_lbl)"
+                }
+            }
+        }
+        let bib: str = ""
+        match style {
+            .Vancouver => {
+                bib.push("$num. $authors_str. ${r.title}.")
+                if !r.journal.is_empty() { bib.push(" ${r.journal}.") }
+                bib.push(" $yr_lbl")
+                if !r.volume.is_empty() { bib.push(";${r.volume}") }
+                if !r.issue.is_empty() { bib.push("(${r.issue})") }
+                if !r.page.is_empty() { bib.push(":${r.page}") }
+                bib.push(".")
+                if !r.doi.is_empty() { bib.push(" doi:${r.doi}") }
+            }
+            .Ama => {
+                bib.push("$num. $authors_str. ${r.title}.")
+                if !r.journal.is_empty() { bib.push(" *${r.journal}*.") }
+                bib.push(" $yr_lbl")
+                if !r.volume.is_empty() { bib.push(";${r.volume}") }
+                if !r.issue.is_empty() { bib.push("(${r.issue})") }
+                if !r.page.is_empty() { bib.push(":${r.page}") }
+                bib.push(".")
+                if !r.doi.is_empty() { bib.push(" doi:${r.doi}") }
+            }
+            .Nature => {
+                bib.push("$num. $authors_str ${r.title}.")
+                if !r.journal.is_empty() { bib.push(" *${r.journal}*") }
+                if !r.volume.is_empty() { bib.push(" **${r.volume}**") }
+                if !r.page.is_empty() { bib.push(", ${r.page}") }
+                bib.push(" ($yr_lbl).")
+                if !r.doi.is_empty() { bib.push(" https://doi.org/${r.doi}") }
+            }
+            .Apa7 => {
+                bib.push("$authors_str ($yr_lbl). ${r.title}.")
+                if !r.journal.is_empty() { bib.push(" *${r.journal}*") }
+                if !r.volume.is_empty() { bib.push(", *${r.volume}*") }
+                if !r.issue.is_empty() { bib.push("(${r.issue})") }
+                if !r.page.is_empty() { bib.push(", ${r.page}") }
+                bib.push(".")
+                if !r.doi.is_empty() { bib.push(" https://doi.org/${r.doi}") }
+            }
+            .Ieee => {
+                bib.push("[$num] $authors_str, \"${r.title},\"")
+                if !r.journal.is_empty() { bib.push(" *${r.journal}*") }
+                if !r.volume.is_empty() { bib.push(", vol. ${r.volume}") }
+                if !r.issue.is_empty() { bib.push(", no. ${r.issue}") }
+                if !r.page.is_empty() { bib.push(", pp. ${r.page}") }
+                bib.push(", $yr_lbl")
+                if !r.doi.is_empty() { bib.push(", doi: ${r.doi}") }
+                bib.push(".")
+            }
+            .Chicago => {
+                bib.push("$authors_str. $yr_lbl. \"${r.title}.\"")
+                if !r.journal.is_empty() { bib.push(" *${r.journal}*") }
+                if !r.volume.is_empty() { bib.push(" ${r.volume}") }
+                if !r.issue.is_empty() { bib.push(" (${r.issue})") }
+                if !r.page.is_empty() { bib.push(": ${r.page}") }
+                bib.push(".")
+                if !r.doi.is_empty() { bib.push(" https://doi.org/${r.doi}") }
+            }
+        }
+        out.push(FormattedEntry {
+            id: r.id.clone(),
+            in_text: in_text,
+            bibliography: bib,
+            year_label: yr_lbl,
+        })
+    }
+    out
+}
+
+// ============================================================================
+// Input Parsers: CSL-JSON, RIS, JATS/PubMed XML
+// ============================================================================
+
+priv fn parse_csl_json_record(cur: std.json.Cursor, fallback_idx: u64) -> CitationRecord fails { std.json.Bad } {
+    let rec = empty_record(cur.str_or("id", "ref-$fallback_idx")?)
+    rec.rec_type = cur.str_or("type", "article-journal")?
+    rec.title = cur.str_or("title", "")?
+    rec.journal = cur.str_or("container-title", "")?
+    rec.volume = cur.str_or("volume", "")?
+    rec.issue = cur.str_or("issue", "")?
+    rec.page = cur.str_or("page", "")?
+    rec.doi = cur.str_or("DOI", "")?
+    rec.issn = cur.str_or("ISSN", "")?
+    rec.isbn = cur.str_or("ISBN", "")?
+    rec.orcid = cur.str_or("ORCID", "")?
+    if cur.opt_field("author")? is .Some(arr) {
+        let ac = arr
+        while ac.next_elem()? is .Some(au) {
+            rec.authors.push(Author {
+                family: au.str_or("family", "")?,
+                given: au.str_or("given", "")?,
+            })
+        }
+    }
+    if cur.opt_field("issued")? is .Some(iss) {
+        if iss.opt_field("date-parts")? is .Some(dp) {
+            let dc = dp
+            if dc.next_elem()? is .Some(inner) {
+                let ic = inner
+                if ic.next_elem()? is .Some(yr_elem) {
+                    let y = yr_elem.as_u64() catch { std.json.Bad { .. } => 0u64 }
+                    if y > 0u64 {
+                        rec.year = "$y"
+                    } else {
+                        let ys_opt: Option<str> = try { .Some(yr_elem.as_str()?) } catch { std.json.Bad { .. } => .None }
+                        if ys_opt is .Some(ys) {
+                            if !ys.trim().is_empty() {
+                                rec.year = ys.trim().clone()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rec
+}
+
+/// Parse RIS formatted reference text into `CitationRecord`s.
+pub fn parse_ris(ris: str) -> Vec<CitationRecord> {
+    let out: Vec<CitationRecord> = []
+    let cur = empty_record("ris-1")
+    let has_data = false
+    let sp = ""
+    let ep = ""
+    for raw_line in ris.lines() {
+        let line = raw_line.trim()
+        if line == "ER  -" {
+            if !sp.is_empty() && !ep.is_empty() {
+                cur.page = "$sp-$ep"
+            } else if !sp.is_empty() {
+                cur.page = sp.clone()
+            }
+            if has_data { out.push(cur) }
+            cur = empty_record("ris-${out.len() + 1u64}")
+            sp = ""
+            ep = ""
+            has_data = false
+            continue
+        }
+        if line.len() < 6u64 { continue }
+        if line[2u64..6u64] != "  - " { continue }
+        let tag = line[0u64..2u64]
+        let val = line[6u64..line.len()].trim()
+        match tag {
+            "TY" => {
+                cur = empty_record("ris-${out.len() + 1u64}")
+                cur.rec_type = val
+                sp = ""
+                ep = ""
+                has_data = true
+            }
+            "TI" | "T1" => {
+                cur.title = val
+                has_data = true
+            }
+            "JO" | "T2" | "JF" => {
+                cur.journal = val
+                has_data = true
+            }
+            "VL" => cur.volume = val
+            "IS" => cur.issue = val
+            "SP" => sp = val
+            "EP" => ep = val
+            "PY" | "Y1" => {
+                cur.year = if val.len() >= 4u64 { val[0u64..4u64].clone() } else { val.clone() }
+            }
+            "DO" => cur.doi = val
+            "SN" => cur.issn = val
+            "AU" | "A1" => {
+                let comma = val.find(",") catch { NotFound {} => 0u64 }
+                if comma > 0u64 {
+                    cur.authors.push(Author {
+                        family: val[0u64..comma].trim(),
+                        given: val[comma + 1u64..val.len()].trim(),
+                    })
+                } else {
+                    cur.authors.push(Author { family: val, given: "" })
+                }
+                has_data = true
+            }
+            "ER" => {
+                if !sp.is_empty() && !ep.is_empty() {
+                    cur.page = "$sp-$ep"
+                } else if !sp.is_empty() {
+                    cur.page = sp.clone()
+                }
+                if has_data { out.push(cur) }
+                cur = empty_record("ris-${out.len() + 1u64}")
+                sp = ""
+                ep = ""
+                has_data = false
+            }
+            _ => {}
+        }
+    }
+    if has_data {
+        if !sp.is_empty() && !ep.is_empty() {
+            cur.page = "$sp-$ep"
+        } else if !sp.is_empty() {
+            cur.page = sp.clone()
+        }
+        out.push(cur)
+    }
+    out
+}
+
+priv fn xml_tag_text(xml: str, tag: str, from: u64) -> Option<str> {
+    let open = "<$tag"
+    let start = xml.find_from(open, from) catch { NotFound {} => return .None }
+    let gt = xml.find_from(">", start) catch { NotFound {} => return .None }
+    let close = "</$tag>"
+    let end = xml.find_from(close, gt + 1u64) catch { NotFound {} => return .None }
+    .Some(xml[gt + 1u64..end].trim())
+}
+
+/// Parse a JATS / PubMed XML article snippet into a `CitationRecord`.
+pub fn parse_jats_xml(xml: str) -> Vec<CitationRecord> {
+    let rec = empty_record("xml-1")
+    if xml_tag_text(xml, "ArticleTitle", 0u64) is .Some(t) { rec.title = t }
+    else if xml_tag_text(xml, "article-title", 0u64) is .Some(t) { rec.title = t }
+    if xml_tag_text(xml, "ISOAbbreviation", 0u64) is .Some(j) { rec.journal = j }
+    else if xml_tag_text(xml, "Title", 0u64) is .Some(j) { rec.journal = j }
+    else if xml_tag_text(xml, "source", 0u64) is .Some(j) { rec.journal = j }
+    if xml_tag_text(xml, "Volume", 0u64) is .Some(v) { rec.volume = v }
+    else if xml_tag_text(xml, "volume", 0u64) is .Some(v) { rec.volume = v }
+    if xml_tag_text(xml, "Issue", 0u64) is .Some(v) { rec.issue = v }
+    else if xml_tag_text(xml, "issue", 0u64) is .Some(v) { rec.issue = v }
+    if xml_tag_text(xml, "MedlinePgn", 0u64) is .Some(p) { rec.page = p }
+    else if xml_tag_text(xml, "fpage", 0u64) is .Some(fp) {
+        if xml_tag_text(xml, "lpage", 0u64) is .Some(lp) { rec.page = "$fp-$lp" } else { rec.page = fp }
+    }
+    if xml_tag_text(xml, "Year", 0u64) is .Some(y) { rec.year = y }
+    else if xml_tag_text(xml, "year", 0u64) is .Some(y) { rec.year = y }
+    if xml_tag_text(xml, "ISSN", 0u64) is .Some(sn) { rec.issn = sn }
+    // DOI via ArticleId IdType="doi" or pub-id pub-id-type="doi"
+    let doi_attr_opt: Option<u64> = try { .Some(xml.find("IdType=\"doi\"")?) } catch { NotFound {} => .None }
+    let pub_attr_opt: Option<u64> = try { .Some(xml.find("pub-id-type=\"doi\"")?) } catch { NotFound {} => .None }
+    if doi_attr_opt is .Some(pos) {
+        let gt = xml.find_from(">", pos) catch { NotFound {} => pos }
+        let end = xml.find_from("</ArticleId>", gt + 1u64) catch { NotFound {} => gt + 1u64 }
+        if end > gt + 1u64 { rec.doi = xml[gt + 1u64..end].trim() }
+    } else if pub_attr_opt is .Some(pos) {
+        let gt = xml.find_from(">", pos) catch { NotFound {} => pos }
+        let end = xml.find_from("</pub-id>", gt + 1u64) catch { NotFound {} => gt + 1u64 }
+        if end > gt + 1u64 { rec.doi = xml[gt + 1u64..end].trim() }
+    }
+    // Authors via <Author>...</Author> blocks (strict tag boundary so <AuthorList> is never matched)
+    let p: u64 = 0u64
+    while true {
+        let a_start = xml.find_from("<Author", p) catch { NotFound {} => break }
+        let after = a_start + 7u64
+        if after < xml.len() {
+            let ab = xml.byte(after)
+            if ab != 32u8 && ab != 9u8 && ab != 10u8 && ab != 13u8 && ab != 62u8 && ab != 47u8 {
+                p = after
+                continue
+            }
+        }
+        let a_end = xml.find_from("</Author>", a_start) catch { NotFound {} => break }
+        let chunk = xml[a_start..a_end]
+        let fam = xml_tag_text(chunk, "LastName", 0u64) ?? ""
+        let giv = xml_tag_text(chunk, "ForeName", 0u64) ?? ""
+        if !fam.is_empty() {
+            rec.authors.push(Author { family: fam, given: giv })
+        }
+        p = a_end + 9u64
+    }
+    [rec]
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+pub fn format_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let style_name = c.str_or("style", "vancouver") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let style = parse_style(style_name)
+    let fmt = c.str_or("format", "csl_json") catch {
+        std.json.Bad { .. } => "csl_json"
+    }
+    let records: Vec<CitationRecord> = []
+    try {
+        match fmt {
+            "ris" => {
+                let raw = c.str_or("input", "")?
+                records = parse_ris(raw)
+            }
+            "xml" | "jats" | "pubmed" => {
+                let raw = c.str_or("input", "")?
+                records = parse_jats_xml(raw)
+            }
+            _ => {
+                if c.opt_field("records")? is .Some(arr) {
+                    let ac = arr
+                    let idx: u64 = 1u64
+                    while ac.next_elem()? is .Some(item) {
+                        records.push(parse_csl_json_record(item, idx)?)
+                        idx += 1u64
+                    }
+                }
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => { write_err(mut out, "malformed citation input"); return }
+    }
+    let entries = format_bibliography(records.view_of(), style)
+    let orcid_in = c.opt_str("orcid") catch { std.json.Bad { .. } => .None }
+    let doi_in = c.opt_str("doi") catch { std.json.Bad { .. } => .None }
+    let issn_in = c.opt_str("issn") catch { std.json.Bad { .. } => .None }
+    let isbn_in = c.opt_str("isbn") catch { std.json.Bad { .. } => .None }
+
+    out.push_str("{\"ok\":true,\"style\":")
+    std.json.push_str(mut out, style_name)
+    out.push_str(",\"count\":")
+    out.push_u64(entries.len())
+    out.push_str(",\"entries\":[")
+    for i in 0u64..entries.len() {
+        if i > 0u64 { out.push_str(",") }
+        let e = entries[i]
+        out.push_str("{\"id\":")
+        std.json.push_str(mut out, e.id)
+        out.push_str(",\"in_text\":")
+        std.json.push_str(mut out, e.in_text)
+        out.push_str(",\"year_label\":")
+        std.json.push_str(mut out, e.year_label)
+        out.push_str(",\"bibliography\":")
+        std.json.push_str(mut out, e.bibliography)
+        out.push_str("}")
+    }
+    out.push_str("],\"checksums\":{")
+    let wrote = false
+    if orcid_in is .Some(x) {
+        out.push_str("\"orcid\":")
+        out.push_str(if validate_orcid(x) { "true" } else { "false" })
+        wrote = true
+    }
+    if doi_in is .Some(x) {
+        if wrote { out.push_str(",") }
+        out.push_str("\"doi\":")
+        out.push_str(if validate_doi(x) { "true" } else { "false" })
+        wrote = true
+    }
+    if issn_in is .Some(x) {
+        if wrote { out.push_str(",") }
+        out.push_str("\"issn\":")
+        out.push_str(if validate_issn(x) { "true" } else { "false" })
+        wrote = true
+    }
+    if isbn_in is .Some(x) {
+        if wrote { out.push_str(",") }
+        out.push_str("\"isbn\":")
+        out.push_str(if validate_isbn10(x) || validate_isbn13(x) { "true" } else { "false" })
+    }
+    out.push_str("}}")
+}
+
+pub fn format_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    format_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

@@ -1,0 +1,14 @@
+Package {
+    name: "blood_science_kit_wasm"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi { symbols: ["mol_analyze", "hgvs_normalize", "cdisc_inspect", "csl_format", "mavlink_verify", "medunits_eval"] }
+    deps: [
+        Dep { name: "blood_mol", source: .Path { path: "../pkg/mol" }, caps: [] }
+        Dep { name: "blood_hgvs", source: .Path { path: "../pkg/hgvs" }, caps: [] }
+        Dep { name: "blood_cdisc", source: .Path { path: "../pkg/cdisc" }, caps: [] }
+        Dep { name: "blood_csl", source: .Path { path: "../pkg/csl" }, caps: [] }
+        Dep { name: "blood_mavlink", source: .Path { path: "../pkg/mavlink" }, caps: [] }
+        Dep { name: "blood_medunits", source: .Path { path: "../pkg/medunits" }, caps: [] }
+    ]
+}

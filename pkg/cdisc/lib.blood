@@ -1,0 +1,830 @@
+namespace blood_cdisc
+
+pub const VERSION: str = "0.1.0"
+pub const XPT_RECORD_LEN: u64 = 80u64
+
+@derive(Show, Eq)
+pub enum CdiscError {
+    MalformedXpt { detail: str },
+    InvalidField { detail: str },
+}
+
+@derive(Show, Eq)
+pub struct XptVariable {
+    pub name: str,
+    pub label: str,
+    pub var_type: u16, // 1 = numeric, 2 = char
+    pub length: u16,
+    pub var_num: u16,
+    pub pos: u32,
+}
+
+@derive(Show)
+pub enum XptCell {
+    Num { val: SasNumber },
+    Text { val: str },
+}
+
+@derive(Show)
+pub struct XptDataset {
+    pub version: str,
+    pub lib_name: str,
+    pub variables: Vec<XptVariable>,
+    pub rows: Vec<Vec<XptCell>>,
+}
+
+@derive(Show, Eq)
+pub struct ConformanceIssue {
+    pub severity: str,
+    pub rule: str,
+    pub target: str,
+    pub message: str,
+}
+
+@derive(Show, Eq)
+pub struct ConformanceReport {
+    pub valid: bool,
+    pub error_count: u64,
+    pub warning_count: u64,
+    pub issues: Vec<ConformanceIssue>,
+}
+
+priv fn ascii_slice_trimmed(b: [u8], start: u64, len: u64) -> str {
+    let end = start + len
+    if end > b.len() {
+        return ""
+    }
+    let trim_end = end
+    while trim_end > start && (b[trim_end - 1u64] == 32u8 || b[trim_end - 1u64] == 0u8) {
+        trim_end -= 1u64
+    }
+    let s: str = ""
+    for i in start..trim_end {
+        let ch = b[i]
+        if ch >= 32u8 && ch <= 126u8 {
+            std.text.push_byte(mut s, ch)
+        }
+    }
+    s
+}
+
+priv fn rd_u16_be(b: [u8], off: u64) -> u16 {
+    (b[off].to_u16() << 8u16) | b[off + 1u64].to_u16()
+}
+
+priv fn rd_u32_be(b: [u8], off: u64) -> u32 {
+    (b[off].to_u32() << 24u32)
+        | (b[off + 1u64].to_u32() << 16u32)
+        | (b[off + 2u64].to_u32() << 8u32)
+        | b[off + 3u64].to_u32()
+}
+
+priv fn parse_ascii_u64(s: str) -> u64 {
+    std.num.parse_u64(s.trim()) catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow { .. } => 0u64
+    }
+}
+
+priv fn find_header(data: [u8], start_rec: u64, prefix: str) -> Option<u64> {
+    let total_recs = data.len() / XPT_RECORD_LEN
+    for r in start_rec..total_recs {
+        let line = ascii_slice_trimmed(data, r * XPT_RECORD_LEN, XPT_RECORD_LEN)
+        if line.starts_with(prefix) {
+            return .Some(r)
+        }
+    }
+    .None
+}
+
+/// Parse a SAS Transport (`XPT` v5/v8) binary payload composed of 80-byte records.
+pub fn parse_xpt(data: [u8]) -> XptDataset fails { CdiscError } {
+    if data.len() < XPT_RECORD_LEN * 2u64 {
+        fail .MalformedXpt { detail: "XPT payload shorter than minimum 160 bytes" }
+    }
+    if (data.len() % XPT_RECORD_LEN) != 0u64 {
+        fail .MalformedXpt { detail: "XPT payload length must be a multiple of 80 bytes" }
+    }
+    let rec0 = ascii_slice_trimmed(data, 0u64, XPT_RECORD_LEN)
+    let version = if rec0.starts_with("HEADER RECORD*******LIBV8") {
+        "v8"
+    } else if rec0.starts_with("HEADER RECORD*******LIBRARY") {
+        "v5"
+    } else {
+        fail .MalformedXpt { detail: "missing SAS Transport LIBRARY / LIBV8 header record" }
+    }
+
+    let namestr_hdr_opt: Option<u64> = if version == "v8" {
+        if find_header(data, 1u64, "HEADER RECORD*******NAMSTV8") is .Some(r) {
+            .Some(r)
+        } else {
+            find_header(data, 1u64, "HEADER RECORD*******NAMESTR")
+        }
+    } else {
+        find_header(data, 1u64, "HEADER RECORD*******NAMESTR")
+    }
+    let .Some(namestr_rec) = namestr_hdr_opt else {
+        fail .MalformedXpt { detail: "missing NAMESTR / NAMSTV8 header record" }
+    }
+    let obs_hdr_opt: Option<u64> = if version == "v8" {
+        if find_header(data, namestr_rec + 1u64, "HEADER RECORD*******OBSV8") is .Some(r) {
+            .Some(r)
+        } else {
+            find_header(data, namestr_rec + 1u64, "HEADER RECORD*******OBS")
+        }
+    } else {
+        find_header(data, namestr_rec + 1u64, "HEADER RECORD*******OBS")
+    }
+    let .Some(obs_rec) = obs_hdr_opt else {
+        fail .MalformedXpt { detail: "missing OBS / OBSV8 header record" }
+    }
+
+    // Parse variable count from NAMESTR/NAMSTV8 header chars 54..58 (e.g., "0003")
+    let hdr_str = ascii_slice_trimmed(data, namestr_rec * XPT_RECORD_LEN, XPT_RECORD_LEN)
+    let nvar_raw = if hdr_str.len() >= 58u64 {
+        parse_ascii_u64(hdr_str[54u64..58u64])
+    } else {
+        0u64
+    }
+    let entry_len: u64 = 140u64
+    let ns_start = (namestr_rec + 1u64) * XPT_RECORD_LEN
+    let label_hdr_opt: Option<u64> = if version == "v8" {
+        find_header(data, namestr_rec + 1u64, "HEADER RECORD*******LABELV8")
+    } else {
+        .None
+    }
+    let ns_end = if label_hdr_opt is .Some(lr) {
+        if lr < obs_rec { lr * XPT_RECORD_LEN } else { obs_rec * XPT_RECORD_LEN }
+    } else {
+        obs_rec * XPT_RECORD_LEN
+    }
+    if ns_end <= ns_start {
+        fail .MalformedXpt { detail: "empty NAMESTR section" }
+    }
+    let max_vars = (ns_end - ns_start) / entry_len
+    let nvar = if nvar_raw > 0u64 && nvar_raw <= max_vars { nvar_raw } else { max_vars }
+    if nvar == 0u64 {
+        fail .MalformedXpt { detail: "no variables declared in NAMESTR section" }
+    }
+
+    let vars: Vec<XptVariable> = []
+    let row_len: u64 = 0u64
+    for v_idx in 0u64..nvar {
+        let base = ns_start + v_idx * entry_len
+        let ntype = rd_u16_be(data, base)
+        let nlng = rd_u16_be(data, base + 4u64)
+        let nvar0 = rd_u16_be(data, base + 6u64)
+        let name = ascii_slice_trimmed(data, base + 8u64, 8u64)
+        let label = ascii_slice_trimmed(data, base + 16u64, 40u64)
+        let npos = rd_u32_be(data, base + 84u64)
+        vars.push(XptVariable {
+            name: name,
+            label: label,
+            var_type: ntype,
+            length: nlng,
+            var_num: nvar0,
+            pos: npos,
+        })
+        row_len += nlng.to_u64()
+    }
+    if row_len == 0u64 {
+        fail .MalformedXpt { detail: "computed XPT row length is 0" }
+    }
+
+    let obs_start = (obs_rec + 1u64) * XPT_RECORD_LEN
+    let obs_bytes = data.len() - obs_start
+    let nrows = obs_bytes / row_len
+    let rows: Vec<Vec<XptCell>> = []
+    for r_idx in 0u64..nrows {
+        let r_base = obs_start + r_idx * row_len
+        // Skip trailing all-space padding row (0x20 fill at end of last 80-byte record)
+        let all_space = for k in 0u64..row_len {
+            if data[r_base + k] != 32u8 {
+                break false
+            }
+        } else {
+            true
+        }
+        if all_space {
+            break
+        }
+        let row: Vec<XptCell> = []
+        let off = r_base
+        for v in vars {
+            let vlen = v.length.to_u64()
+            if v.var_type == 1u16 && vlen == 8u64 {
+                let raw = read_be_u64(data, off)
+                row.push(.Num { val: ibm370_to_sas_number(raw) })
+            } else {
+                let s = ascii_slice_trimmed(data, off, vlen)
+                row.push(.Text { val: s })
+            }
+            off += vlen
+        }
+        rows.push(row)
+    }
+
+    XptDataset {
+        version: version,
+        lib_name: "SASLIB",
+        variables: vars,
+        rows: rows,
+    }
+}
+
+priv fn push_padded_ascii(mut out: std.bytes.Bytes, s: str, width: u64) {
+    let n = s.len()
+    let take = if n < width { n } else { width }
+    for i in 0u64..take {
+        out.push_byte(s.byte(i))
+    }
+    for _ in take..width {
+        out.push_byte(32u8)
+    }
+}
+
+priv fn push_zero_bytes(mut out: std.bytes.Bytes, n: u64) {
+    for _ in 0u64..n {
+        out.push_byte(0u8)
+    }
+}
+
+priv fn pad_to_80(mut out: std.bytes.Bytes, fill: u8) {
+    let rem = out.len() % XPT_RECORD_LEN
+    if rem != 0u64 {
+        for _ in rem..XPT_RECORD_LEN {
+            out.push_byte(fill)
+        }
+    }
+}
+
+/// Build a small synthetic XPT v5 binary dataset for self-tests and demos.
+pub fn build_synthetic_xpt_v5() -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(960u64)
+    // LIBRARY header (80) + 2 metadata records (160)
+    push_padded_ascii(mut b, "HEADER RECORD*******LIBRARY HEADER RECORD!!!!!!!000000000000000000000000000000", 80u64)
+    push_padded_ascii(mut b, "SAS     SAS     SASLIB  9.4     X64_WIN                 31DEC26:00:00:00", 80u64)
+    push_padded_ascii(mut b, "31DEC26:00:00:00", 80u64)
+    // MEMBER header (80) + descriptor header (80) + 2 records
+    push_padded_ascii(mut b, "HEADER RECORD*******MEMBER  HEADER RECORD!!!!!!!000000000000000001600000000140", 80u64)
+    push_padded_ascii(mut b, "HEADER RECORD*******DSCRPTR HEADER RECORD!!!!!!!000000000000000000000000000000", 80u64)
+    push_padded_ascii(mut b, "SAS     VS      SASDATA 9.4     X64_WIN                 31DEC26:00:00:00", 80u64)
+    push_padded_ascii(mut b, "31DEC26:00:00:00                                                Vital Signs", 80u64)
+    // NAMESTR header declaring 3 variables
+    push_padded_ascii(mut b, "HEADER RECORD*******NAMESTR HEADER RECORD!!!!!!!000000000300000000000000000000", 80u64)
+    // Var 1: USUBJID (char, len 12) — exact 140-byte SAS XPT v5 NAMESTR layout
+    b.push_u16_be(2u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(12u16)
+    b.push_u16_be(1u16)
+    push_padded_ascii(mut b, "USUBJID", 8u64)
+    push_padded_ascii(mut b, "Unique Subject Identifier", 40u64)
+    push_zero_bytes(mut b, 28u64)
+    b.push_u32_be(0u32)
+    push_zero_bytes(mut b, 52u64)
+    // Var 2: VSSTRESN (num, len 8)
+    b.push_u16_be(1u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(8u16)
+    b.push_u16_be(2u16)
+    push_padded_ascii(mut b, "VSSTRESN", 8u64)
+    push_padded_ascii(mut b, "Numeric Result in Standard Units", 40u64)
+    push_zero_bytes(mut b, 28u64)
+    b.push_u32_be(12u32)
+    push_zero_bytes(mut b, 52u64)
+    // Var 3: VSDTC (char, len 10)
+    b.push_u16_be(2u16)
+    b.push_u16_be(0u16)
+    b.push_u16_be(10u16)
+    b.push_u16_be(3u16)
+    push_padded_ascii(mut b, "VSDTC", 8u64)
+    push_padded_ascii(mut b, "Date/Time of Measurements", 40u64)
+    push_zero_bytes(mut b, 28u64)
+    b.push_u32_be(20u32)
+    push_zero_bytes(mut b, 52u64)
+    pad_to_80(mut b, 32u8)
+    // OBS header
+    push_padded_ascii(mut b, "HEADER RECORD*******OBS     HEADER RECORD!!!!!!!000000000000000000000000000000", 80u64)
+    // Row 1: SUBJ-0001, 120.5, 2026-04-12
+    push_padded_ascii(mut b, "SUBJ-0001", 12u64)
+    write_be_u64(mut b, ieee_to_ibm370(120.5))
+    push_padded_ascii(mut b, "2026-04-12", 10u64)
+    // Row 2: SUBJ-0002, .A (special missing), 2026-04
+    push_padded_ascii(mut b, "SUBJ-0002", 12u64)
+    write_be_u64(mut b, sas_missing_to_ibm370(.Letter { ch: 0x41u8 }))
+    push_padded_ascii(mut b, "2026-04", 10u64)
+    pad_to_80(mut b, 32u8)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+// ============================================================================
+// CDISC SDTM & Define-XML 2.1 Structural Conformance Validator
+// ============================================================================
+
+priv fn is_upper_alnum_us(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_leap(y: u64) -> bool {
+    (y % 4u64 == 0u64 && y % 100u64 != 0u64) || (y % 400u64 == 0u64)
+}
+
+priv fn days_in_month(y: u64, m: u64) -> u64 {
+    match m {
+        1u64 | 3u64 | 5u64 | 7u64 | 8u64 | 10u64 | 12u64 => 31u64
+        4u64 | 6u64 | 9u64 | 11u64 => 30u64
+        2u64 => if is_leap(y) { 29u64 } else { 28u64 }
+        _ => 0u64
+    }
+}
+
+priv fn parse_digits(s: str, start: u64, count: u64) -> Option<u64> {
+    if start + count > s.len() {
+        return .None
+    }
+    let acc: u64 = 0u64
+    for i in 0u64..count {
+        let b = s.byte(start + i)
+        if !is_digit(b) {
+            return .None
+        }
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+    }
+    .Some(acc)
+}
+
+/// Validate CDISC SDTM ISO-8601 full or partial date/datetime strings.
+pub fn is_valid_iso8601_partial(s: str) -> bool {
+    let n = s.len()
+    if n < 4u64 {
+        return false
+    }
+    let .Some(yr) = parse_digits(s, 0u64, 4u64) else {
+        return false
+    }
+    if yr < 1800u64 || yr > 2200u64 {
+        return false
+    }
+    if n == 4u64 {
+        return true
+    }
+    if s.byte(4u64) != 45u8 {
+        return false
+    }
+    let .Some(mo) = parse_digits(s, 5u64, 2u64) else {
+        return false
+    }
+    if mo < 1u64 || mo > 12u64 {
+        return false
+    }
+    if n == 7u64 {
+        return true
+    }
+    if s.byte(7u64) != 45u8 {
+        return false
+    }
+    let .Some(day) = parse_digits(s, 8u64, 2u64) else {
+        return false
+    }
+    if day < 1u64 || day > days_in_month(yr, mo) {
+        return false
+    }
+    if n == 10u64 {
+        return true
+    }
+    if s.byte(10u64) != 84u8 {
+        return false
+    }
+    // At least HH:MM
+    if n < 16u64 {
+        return false
+    }
+    let .Some(hh) = parse_digits(s, 11u64, 2u64) else { return false }
+    if s.byte(13u64) != 58u8 { return false }
+    let .Some(mm) = parse_digits(s, 14u64, 2u64) else { return false }
+    if hh > 23u64 || mm > 59u64 { return false }
+    let pos: u64 = 16u64
+    if pos < n && s.byte(pos) == 58u8 {
+        let .Some(ss) = parse_digits(s, pos + 1u64, 2u64) else { return false }
+        if ss > 59u64 { return false }
+        pos += 3u64
+        // Optional fractional seconds (.d .. .ddddddddd)
+        if pos < n && s.byte(pos) == 46u8 {
+            pos += 1u64
+            let f_start = pos
+            while pos < n && is_digit(s.byte(pos)) { pos += 1u64 }
+            if pos == f_start { return false }
+        }
+    }
+    if pos == n {
+        return true
+    }
+    if s.byte(pos) == 90u8 && pos + 1u64 == n {
+        return true
+    }
+    if (s.byte(pos) == 43u8 || s.byte(pos) == 45u8) && pos + 6u64 == n && s.byte(pos + 3u64) == 58u8 {
+        let .Some(oh) = parse_digits(s, pos + 1u64, 2u64) else { return false }
+        let .Some(om) = parse_digits(s, pos + 4u64, 2u64) else { return false }
+        return oh <= 23u64 && om <= 59u64
+    }
+    false
+}
+
+pub fn is_valid_sdtm_var_name(name: str) -> bool {
+    let n = name.len()
+    if n == 0u64 || n > 8u64 {
+        return false
+    }
+    let b0 = name.byte(0u64)
+    if !(b0 >= 65u8 && b0 <= 90u8) {
+        return false
+    }
+    for i in 1u64..n {
+        if !is_upper_alnum_us(name.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn required_vars_for_domain(domain: str) -> Vec<str> {
+    let d = std.text.ascii_upper_str(domain.trim())
+    match d {
+        "DM" => ["STUDYID", "DOMAIN", "USUBJID", "SUBJID", "ARMCD", "ARM", "SEX"]
+        "AE" => ["STUDYID", "DOMAIN", "USUBJID", "AESEQ", "AETERM", "AEDECOD"]
+        "VS" => ["STUDYID", "DOMAIN", "USUBJID", "VSSEQ", "VSTESTCD", "VSTEST"]
+        "LB" => ["STUDYID", "DOMAIN", "USUBJID", "LBSEQ", "LBTESTCD", "LBTEST"]
+        "CM" => ["STUDYID", "DOMAIN", "USUBJID", "CMSEQ", "CMTRT"]
+        "EX" => ["STUDYID", "DOMAIN", "USUBJID", "EXSEQ", "EXTRT"]
+        _ => ["STUDYID", "DOMAIN", "USUBJID"]
+    }
+}
+
+@derive(Show)
+pub struct SdtmVarSpec {
+    pub name: str,
+    pub label: str,
+    pub sample_date: str,
+}
+
+pub fn validate_sdtm_domain(domain: str, vars: [SdtmVarSpec]) -> ConformanceReport {
+    let issues: Vec<ConformanceIssue> = []
+    let errors: u64 = 0u64
+    let warnings: u64 = 0u64
+    let d_up = std.text.ascii_upper_str(domain.trim())
+    if d_up.len() != 2u64 {
+        issues.push(ConformanceIssue {
+            severity: "error",
+            rule: "SDTM-DOM-01",
+            target: domain.clone(),
+            message: "SDTM domain code must be exactly 2 uppercase ASCII characters",
+        })
+        errors += 1u64
+    }
+    let seen: Vec<str> = []
+    for v in vars {
+        if !is_valid_sdtm_var_name(v.name) {
+            issues.push(ConformanceIssue {
+                severity: "error",
+                rule: "SDTM-VAR-01",
+                target: v.name.clone(),
+                message: "variable name must be 1..8 chars matching ^[A-Z][A-Z0-9_]*$",
+            })
+            errors += 1u64
+        }
+        if v.label.len() > 40u64 {
+            issues.push(ConformanceIssue {
+                severity: "error",
+                rule: "SDTM-LBL-01",
+                target: v.name.clone(),
+                message: "variable label exceeds SAS XPT v5 40-character maximum",
+            })
+            errors += 1u64
+        } else if v.label.is_empty() {
+            issues.push(ConformanceIssue {
+                severity: "warning",
+                rule: "SDTM-LBL-02",
+                target: v.name.clone(),
+                message: "variable label is empty",
+            })
+            warnings += 1u64
+        }
+        if !v.sample_date.is_empty() && !is_valid_iso8601_partial(v.sample_date) {
+            issues.push(ConformanceIssue {
+                severity: "error",
+                rule: "SDTM-DTC-01",
+                target: v.name.clone(),
+                message: "sample date is not valid ISO-8601 full/partial date: ${v.sample_date}",
+            })
+            errors += 1u64
+        }
+        seen.push(std.text.ascii_upper_str(v.name))
+    }
+    let req = required_vars_for_domain(d_up)
+    for rname in req {
+        if !seen.contains(rname) {
+            issues.push(ConformanceIssue {
+                severity: "error",
+                rule: "SDTM-REQ-01",
+                target: rname.clone(),
+                message: "required variable $rname missing from domain $d_up",
+            })
+            errors += 1u64
+        }
+    }
+    ConformanceReport {
+        valid: errors == 0u64,
+        error_count: errors,
+        warning_count: warnings,
+        issues: issues,
+    }
+}
+
+priv fn extract_attr(tag: str, attr: str) -> Option<str> {
+    let needle = "$attr=\""
+    let pos = tag.find(needle) catch { NotFound {} => return .None }
+    let start = pos + needle.len()
+    let end = tag.find_from("\"", start) catch { NotFound {} => return .None }
+    .Some(tag[start..end].clone())
+}
+
+/// Structural conformance validator for CDISC Define-XML 2.1 documents.
+pub fn validate_define_xml_21(xml: str) -> ConformanceReport {
+    let issues: Vec<ConformanceIssue> = []
+    let errors: u64 = 0u64
+    let warnings: u64 = 0u64
+    let required_tags: Vec<str> = ["<ODM", "<Study", "<MetaDataVersion", "<ItemGroupDef", "<ItemDef"]
+    for t in required_tags {
+        if !xml.contains(t) {
+            issues.push(ConformanceIssue {
+                severity: "error",
+                rule: "DEF-XML-01",
+                target: t.clone(),
+                message: "missing required Define-XML 2.1 element $t",
+            })
+            errors += 1u64
+        }
+    }
+    if !xml.contains("def:DefineVersion=\"2.1\"") {
+        issues.push(ConformanceIssue {
+            severity: "error",
+            rule: "DEF-VER-01",
+            target: "def:DefineVersion",
+            message: "expected def:DefineVersion=\"2.1\"",
+        })
+        errors += 1u64
+    }
+    // Check each <ItemDef ...> (exact tag boundary) Name attribute <= 8 chars and optional Label <= 40 chars
+    let pos: u64 = 0u64
+    while true {
+        let found = xml.find_from("<ItemDef", pos) catch { NotFound {} => break }
+        let after = found + 8u64
+        if after < xml.len() {
+            let ab = xml.byte(after)
+            if ab != 32u8 && ab != 9u8 && ab != 10u8 && ab != 13u8 && ab != 47u8 && ab != 62u8 {
+                pos = after
+                continue
+            }
+        }
+        let gt = xml.find_from(">", found) catch { NotFound {} => break }
+        let tag = xml[found..gt + 1u64]
+        if extract_attr(tag, "Name") is .Some(nm) {
+            if !is_valid_sdtm_var_name(nm) {
+                issues.push(ConformanceIssue {
+                    severity: "error",
+                    rule: "DEF-VAR-01",
+                    target: nm.clone(),
+                    message: "ItemDef Name '$nm' violates 8-char SDTM identifier rule",
+                })
+                errors += 1u64
+            }
+        }
+        if extract_attr(tag, "def:Label") is .Some(lbl) {
+            if lbl.len() > 40u64 {
+                issues.push(ConformanceIssue {
+                    severity: "error",
+                    rule: "DEF-LBL-01",
+                    target: lbl.clone(),
+                    message: "ItemDef def:Label exceeds 40 characters",
+                })
+                errors += 1u64
+            }
+        }
+        pos = gt + 1u64
+    }
+    ConformanceReport {
+        valid: errors == 0u64,
+        error_count: errors,
+        warning_count: warnings,
+        issues: issues,
+    }
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn push_f64(mut out: std.bytes.Bytes, x: f64, decimals: u8) {
+    if !std.f64.is_finite(x) {
+        out.push_str("null")
+        return
+    }
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, decimals)
+    out.push_str(s)
+}
+
+priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+priv fn write_report_json(mut out: std.bytes.Bytes, rep: ConformanceReport) {
+    out.push_str("{\"valid\":")
+    out.push_str(if rep.valid { "true" } else { "false" })
+    out.push_str(",\"error_count\":")
+    out.push_u64(rep.error_count)
+    out.push_str(",\"warning_count\":")
+    out.push_u64(rep.warning_count)
+    out.push_str(",\"issues\":[")
+    for i in 0u64..rep.issues.len() {
+        if i > 0u64 { out.push_str(",") }
+        let iss = rep.issues[i]
+        out.push_str("{\"severity\":")
+        std.json.push_str(mut out, iss.severity)
+        out.push_str(",\"rule\":")
+        std.json.push_str(mut out, iss.rule)
+        out.push_str(",\"target\":")
+        std.json.push_str(mut out, iss.target)
+        out.push_str(",\"message\":")
+        std.json.push_str(mut out, iss.message)
+        out.push_str("}")
+    }
+    out.push_str("]}")
+}
+
+priv fn write_dataset_json(mut out: std.bytes.Bytes, ds: XptDataset) {
+    out.push_str("{\"version\":")
+    std.json.push_str(mut out, ds.version)
+    out.push_str(",\"variables\":[")
+    for i in 0u64..ds.variables.len() {
+        if i > 0u64 { out.push_str(",") }
+        let v = ds.variables[i]
+        out.push_str("{\"name\":")
+        std.json.push_str(mut out, v.name)
+        out.push_str(",\"label\":")
+        std.json.push_str(mut out, v.label)
+        out.push_str(",\"type\":")
+        std.json.push_str(mut out, if v.var_type == 1u16 { "numeric" } else { "char" })
+        out.push_str(",\"length\":")
+        out.push_u64(v.length.to_u64())
+        out.push_str("}")
+    }
+    out.push_str("],\"rows\":[")
+    for r in 0u64..ds.rows.len() {
+        if r > 0u64 { out.push_str(",") }
+        out.push_str("[")
+        let row = ds.rows[r]
+        for c_i in 0u64..row.len() {
+            if c_i > 0u64 { out.push_str(",") }
+            match row[c_i] {
+                .Num { val } => match val {
+                    .Value { val: x } => push_f64(mut out, x, 6u8)
+                    .Missing { kind } => {
+                        out.push_str("{\"missing\":")
+                        std.json.push_str(mut out, sas_missing_label(kind))
+                        out.push_str("}")
+                    }
+                }
+                .Text { val: t } => std.json.push_str(mut out, t)
+            }
+        }
+        out.push_str("]")
+    }
+    out.push_str("]}")
+}
+
+pub fn inspect_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let op = c.str_or("op", "demo") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    try {
+        match op {
+            "ibm370" => {
+                if c.opt_str("hex")? is .Some(hx) {
+                    let bytes = std.enc.hex_decode_vec(hx.trim()) catch {
+                        std.Malformed { .. } => { write_err(mut out, "invalid hex string"); return }
+                    }
+                    if bytes.len() != 8u64 {
+                        write_err(mut out, "IBM-370 hex must be exactly 16 hex chars (8 bytes)")
+                        return
+                    }
+                    let bits = read_be_u64(bytes.view_of(), 0u64)
+                    match ibm370_to_sas_number(bits) {
+                        .Value { val } => {
+                            out.push_str("{\"ok\":true,\"op\":\"ibm370\",\"hex\":")
+                            std.json.push_str(mut out, hx.trim())
+                            out.push_str(",\"value\":")
+                            push_f64(mut out, val, 12u8)
+                            out.push_str(",\"missing\":null}")
+                        }
+                        .Missing { kind } => {
+                            out.push_str("{\"ok\":true,\"op\":\"ibm370\",\"hex\":")
+                            std.json.push_str(mut out, hx.trim())
+                            out.push_str(",\"value\":null,\"missing\":")
+                            std.json.push_str(mut out, sas_missing_label(kind))
+                            out.push_str("}")
+                        }
+                    }
+                } else {
+                    let v = c.f64_or("value", 120.5)?
+                    let ibm = ieee_to_ibm370(v)
+                    let hx_out: str = ""
+                    std.text.push_hex_u64_upper(mut hx_out, ibm, 16u64)
+                    let rt = ibm370_to_sas_number(ibm)
+                    out.push_str("{\"ok\":true,\"op\":\"ibm370\",\"value\":")
+                    push_f64(mut out, v, 12u8)
+                    out.push_str(",\"ibm370_hex\":")
+                    std.json.push_str(mut out, hx_out)
+                    out.push_str(",\"roundtrip\":")
+                    match rt {
+                        .Value { val } => push_f64(mut out, val, 12u8)
+                        .Missing { kind } => std.json.push_str(mut out, sas_missing_label(kind))
+                    }
+                    out.push_str("}")
+                }
+            }
+            "xpt_hex" => {
+                let hx = c.str_or("xpt_hex", "")?
+                let raw = std.enc.hex_decode_vec(hx.trim()) catch {
+                    std.Malformed { .. } => { write_err(mut out, "xpt_hex is not valid hexadecimal"); return }
+                }
+                let ds = parse_xpt(raw.view_of()) catch {
+                    CdiscError.MalformedXpt { detail } => { write_err(mut out, detail); return }
+                    CdiscError.InvalidField { detail } => { write_err(mut out, detail); return }
+                }
+                out.push_str("{\"ok\":true,\"op\":\"xpt_hex\",\"dataset\":")
+                write_dataset_json(mut out, ds)
+                out.push_str("}")
+            }
+            "define_xml" => {
+                let xml = c.str_or("xml", "")?
+                let rep = validate_define_xml_21(xml)
+                out.push_str("{\"ok\":true,\"op\":\"define_xml\",\"report\":")
+                write_report_json(mut out, rep)
+                out.push_str("}")
+            }
+            "sdtm" => {
+                let domain = c.str_or("domain", "VS")?
+                let vars: Vec<SdtmVarSpec> = []
+                if c.opt_field("variables")? is .Some(arr) {
+                    let cur = arr
+                    while cur.next_elem()? is .Some(item) {
+                        vars.push(SdtmVarSpec {
+                            name: item.str_or("name", "")?,
+                            label: item.str_or("label", "")?,
+                            sample_date: item.str_or("sample_date", "")?,
+                        })
+                    }
+                }
+                let rep = validate_sdtm_domain(domain, vars.view_of())
+                out.push_str("{\"ok\":true,\"op\":\"sdtm\",\"domain\":")
+                std.json.push_str(mut out, domain)
+                out.push_str(",\"report\":")
+                write_report_json(mut out, rep)
+                out.push_str("}")
+            }
+            "demo" => {
+                let raw = build_synthetic_xpt_v5()
+                let ds = parse_xpt(raw.view_of()) catch {
+                    CdiscError.MalformedXpt { detail } => { write_err(mut out, detail); return }
+                    CdiscError.InvalidField { detail } => { write_err(mut out, detail); return }
+                }
+                let sample_xml = "<ODM def:DefineVersion=\"2.1\"><Study><MetaDataVersion><ItemGroupDef Name=\"VS\"><ItemDef Name=\"USUBJID\" def:Label=\"Unique Subject Identifier\"/><ItemDef Name=\"VSSTRESN\" def:Label=\"Numeric Result in Standard Units\"/><ItemDef Name=\"VSDTC\" def:Label=\"Date/Time of Measurements\"/></ItemGroupDef></MetaDataVersion></Study></ODM>"
+                let xml_rep = validate_define_xml_21(sample_xml)
+                out.push_str("{\"ok\":true,\"op\":\"demo\",\"dataset\":")
+                write_dataset_json(mut out, ds)
+                out.push_str(",\"define_xml_report\":")
+                write_report_json(mut out, xml_rep)
+                out.push_str("}")
+            }
+            _ => write_err(mut out, "unknown cdisc op (expected demo|xpt_hex|ibm370|define_xml|sdtm)")
+        }
+    } catch {
+        std.json.Bad { .. } => write_err(mut out, "malformed JSON field")
+    }
+}
+
+pub fn inspect_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    inspect_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

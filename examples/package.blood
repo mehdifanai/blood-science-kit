@@ -1,0 +1,14 @@
+Package {
+    name: "science_kit_cli"
+    version: "0.1.0"
+    entry: "science_kit_cli.main"
+    caps: [.Stdio, .Fs, .Env]
+    deps: [
+        Dep { name: "blood_mol", source: .Path { path: "../pkg/mol" }, caps: [] }
+        Dep { name: "blood_hgvs", source: .Path { path: "../pkg/hgvs" }, caps: [] }
+        Dep { name: "blood_cdisc", source: .Path { path: "../pkg/cdisc" }, caps: [] }
+        Dep { name: "blood_csl", source: .Path { path: "../pkg/csl" }, caps: [] }
+        Dep { name: "blood_mavlink", source: .Path { path: "../pkg/mavlink" }, caps: [] }
+        Dep { name: "blood_medunits", source: .Path { path: "../pkg/medunits" }, caps: [] }
+    ]
+}

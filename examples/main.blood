@@ -1,0 +1,64 @@
+namespace science_kit_cli
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-science-kit CLI v0.1.0 (pure caps: [] libraries)")
+    std.sys.Stdio.eprintln("Usage:")
+    std.sys.Stdio.eprintln("  science_kit_cli <mol|hgvs|cdisc|csl|mavlink|medunits> [FILE|-]")
+    std.sys.Stdio.eprintln("Reads JSON input from FILE or stdin and writes JSON output to stdout.")
+}
+
+priv fn read_input(path_opt: Option<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if path_opt is .Some(p) {
+        if p != "-" {
+            return std.sys.Fs.read_text(p)?
+        }
+    }
+    std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0u64 {
+            print_usage()
+            return 2u8
+        }
+        let cmd = args[0u64]
+        let file_arg: Option<str> = if args.len() > 1u64 {
+            .Some(args[1u64].clone())
+        } else {
+            .None
+        }
+        let raw = try {
+            read_input(file_arg)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("science_kit_cli: failed to read input")
+                return 1u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("science_kit_cli: input is not valid UTF-8")
+                return 1u8
+            }
+        }
+        let buf = std.bytes.Bytes.with_capacity(2048u64)
+        let raw_bytes = std.bytes.of_str(raw)
+        match cmd {
+            "mol" => blood_mol.analyze_json_into(raw_bytes.view_of(), mut buf)
+            "hgvs" => blood_hgvs.normalize_json_into(raw_bytes.view_of(), mut buf)
+            "cdisc" => blood_cdisc.inspect_json_into(raw_bytes.view_of(), mut buf)
+            "csl" => blood_csl.format_json_into(raw_bytes.view_of(), mut buf)
+            "mavlink" => blood_mavlink.verify_json_into(raw_bytes.view_of(), mut buf)
+            "medunits" => blood_medunits.eval_json_into(raw_bytes.view_of(), mut buf)
+            _ => {
+                print_usage()
+                return 2u8
+            }
+        }
+        buf.push_byte(10u8)
+        let _ = std.sys.Stdio.write_out(buf.view_of()) catch {
+            std.sys.IoError { .. } => return 1u8
+        }
+        0u8
+    }
+}

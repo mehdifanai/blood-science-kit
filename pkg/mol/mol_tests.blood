@@ -1,0 +1,138 @@
+namespace blood_mol
+
+test "parse_aspirin_caffeine_and_descriptors" {
+    let aspirin = parse_smiles("CC(=O)Oc1ccccc1C(=O)O")?
+    let desc = compute_descriptors(aspirin)
+    assert desc.formula == "C9H8O4"
+    assert desc.heavy_atoms == 13u64
+    assert desc.ring_count == 1u64
+    assert std.f64.abs(desc.exact_mass - 180.04225874) < 1e-4
+    assert desc.hbd == 1u64
+    assert desc.hba == 4u64
+    assert desc.lipinski_violations == 0u64
+
+    let caffeine = parse_smiles("Cn1cnc2c1c(=O)n(C)c(=O)n2C")?
+    let cdesc = compute_descriptors(caffeine)
+    assert cdesc.formula == "C8H10N4O2"
+    assert cdesc.ring_count == 2u64
+    assert std.f64.abs(cdesc.exact_mass - 194.08037558) < 1e-4
+}
+
+test "parse_molfile_v2000_and_svg_output" {
+    let v2000 = """
+Ethanol
+  blood_mol
+
+  3  2  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    1.2990    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    2.5981    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  1  0
+  2  3  1  0
+M  END
+"""
+    let mol = parse_molfile(v2000)?
+    assert mol.atoms.len() == 3u64
+    assert mol.bonds.len() == 2u64
+    assert molecular_formula(mol) == "C2H6O"
+    let svg = render_svg(mol)
+    assert svg.starts_with("<svg ") && svg.contains("</svg>")
+}
+
+test "parse_molfile_v3000" {
+    let v3000 = """
+Methane
+  blood_mol
+
+  0  0  0     0  0            999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 2 1 0 0 0
+M  V30 BEGIN ATOM
+M  V30 1 C 0.0 0.0 0.0 0
+M  V30 2 O 1.4 0.0 0.0 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 1 1 1 2
+M  V30 END BOND
+M  V30 END CTAB
+M  END
+"""
+    let mol = parse_molfile(v3000)?
+    assert mol.atoms.len() == 2u64
+    assert molecular_formula(mol) == "CH4O"
+}
+
+test "isotopes_charges_kekulize_and_substructure" {
+    let iso = parse_smiles("[13CH3][NH3+]")?
+    assert iso.atoms[0u64].isotope == 13u16
+    assert iso.atoms[1u64].formal_charge == 1i8
+    assert exact_mass(iso) > 32.0
+
+    let benz = parse_smiles("c1ccccc1")?
+    let kek = kekulize(benz)
+    let dbl_cnt: u64 = 0u64
+    for b in kek.bonds {
+        if b.order == .Double { dbl_cnt += 1u64 }
+    }
+    assert dbl_cnt == 3u64
+
+    let aspirin = parse_smiles("CC(=O)Oc1ccccc1C(=O)O")?
+    assert has_substructure(aspirin, benz)
+    assert has_substructure(aspirin, parse_smiles("C(=O)O")?)
+    assert !has_substructure(benz, parse_smiles("C(=O)O")?)
+}
+
+test "ecfp4_tanimoto_symmetry_and_invariance" {
+    let b1 = parse_smiles("c1ccccc1O")?
+    let b2 = parse_smiles("Oc1ccccc1")?
+    let fp1 = morgan_ecfp4(b1)
+    let fp2 = morgan_ecfp4(b2)
+    assert std.f64.abs(tanimoto_similarity(fp1.view_of(), fp2.view_of()) - 1.0) < 1e-12
+}
+
+test "regression_smiles_guards_caffeine_tpsa_and_v3000_charge" {
+    // Self-loop and unmatched leading '(' rejected
+    let self_err = try { let _ = parse_smiles("C11")?; false } catch { MolError.SyntaxError { .. } => true, MolError.InvalidValence { .. } => false }
+    assert self_err
+    let paren_err = try { let _ = parse_smiles("(C)C")?; false } catch { MolError.SyntaxError { .. } => true, MolError.InvalidValence { .. } => false }
+    assert paren_err
+
+    // 2-char aromatic bracket atom [se] and Si mass
+    let sel = parse_smiles("c1cc[se]c1")?
+    assert sel.atoms.len() == 5u64
+    let si = parse_smiles("[SiH4]")?
+    assert std.f64.abs(exact_mass(si) - 32.008227) < 1e-4
+
+    // Caffeine exact RDKit/Ertl TPSA = 61.82 and kekulize never double-bonds degree-3 n
+    let caff = parse_smiles("Cn1cnc2c1c(=O)n(C)c(=O)n2C")?
+    let cdesc = compute_descriptors(caff)
+    assert std.f64.abs(cdesc.tpsa - 61.82) < 1e-2
+
+    // V3000 CHG= at token index 5 (no atom-atom map column)
+    let v3_ion = "Ion\n  t\n\n  0  0  0     0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 1 0 0 0 0\nM  V30 BEGIN ATOM\nM  V30 1 O 0.0 0.0 0.0 CHG=-1\nM  V30 END ATOM\nM  V30 END CTAB\nM  END"
+    let ion = parse_molfile(v3_ion)?
+    assert ion.atoms[0u64].formal_charge == -1i8
+    assert molecular_formula(ion) == "HO"
+
+    // Aliphatic query C does not match aromatic benzene c1ccccc1
+    assert !has_substructure(parse_smiles("c1ccccc1")?, parse_smiles("C")?)
+
+    // Invalid query/compare JSON returns ok:false
+    assert analyze_json("{\"smiles\":\"CCO\",\"query\":\"C1CCC\"}").contains("\"ok\":false")
+    assert analyze_json("{\"smiles\":\"CCO\",\"compare\":\"C1CCC\"}").contains("\"ok\":false")
+}
+
+test "verify_property_disconnected_mass_additivity" {
+    let frags: Vec<str> = ["C", "CC", "CCO", "O", "N", "c1ccccc1", "CC(=O)O", "CF"]
+    verify.property(.{ seed: 202661u64, trials: 100u64, name: "mol_mass_additivity" }) { mut t =>
+        let s1 = frags[t.pick(frags.len())]
+        let s2 = frags[t.pick(frags.len())]
+        let m1 = parse_smiles(s1) catch { MolError.SyntaxError { .. } => return false, MolError.InvalidValence { .. } => return false }
+        let m2 = parse_smiles(s2) catch { MolError.SyntaxError { .. } => return false, MolError.InvalidValence { .. } => return false }
+        let comb = parse_smiles("$s1.$s2") catch { MolError.SyntaxError { .. } => return false, MolError.InvalidValence { .. } => return false }
+        let diff = std.f64.abs(exact_mass(comb) - (exact_mass(m1) + exact_mass(m2)))
+        let self_sim = tanimoto_similarity(morgan_ecfp4(m1).view_of(), morgan_ecfp4(m1).view_of())
+        let self_sub = has_substructure(m1, m1)
+        diff < 1e-9 && std.f64.abs(self_sim - 1.0) < 1e-9 && self_sub
+    }
+}

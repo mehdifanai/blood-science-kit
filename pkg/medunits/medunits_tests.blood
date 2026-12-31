@@ -1,0 +1,147 @@
+namespace blood_medunits
+
+test "unit_conversions_glucose_and_bmi" {
+    let g_mmol = MmolPerL { val: 5.5 }
+    let g_mg = glucose_mmol_to_mgdl(g_mmol)
+    let back = glucose_mgdl_to_mmol(g_mg)
+    assert std.f64.abs(g_mg.val - 99.1001) < 1e-3
+    assert std.f64.abs(back.val - 5.5) < 1e-9
+
+    let c_mg = cholesterol_mmol_to_mgdl(MmolPerL { val: 5.0 })
+    assert std.f64.abs(c_mg.val - 193.35) < 1e-6
+
+    let bmi = bmi_kg_m2(Kg { val: 70.0 }, Cm { val: 175.0 })?
+    assert std.f64.abs(bmi - 22.8571428571) < 1e-6
+}
+
+test "ckd_epi_2021_reference_values" {
+    let f_res = ckd_epi_2021_egfr(MgPerDl { val: 1.0 }, 50.0, .Female)?
+    assert f_res.egfr > 65.0 && f_res.egfr < 72.0
+    assert f_res.stage == "G2"
+
+    let m_res = ckd_epi_2021_egfr(MgPerDl { val: 0.9 }, 40.0, .Male)?
+    assert m_res.egfr > 105.0 && m_res.egfr < 115.0
+    assert m_res.stage == "G1"
+
+    let severe = ckd_epi_2021_egfr(MgPerDl { val: 6.0 }, 75.0, .Male)?
+    assert severe.stage == "G5"
+}
+
+test "meld_3_0_bounds_and_reference" {
+    let low = meld_3_0(.Male, MgPerDl { val: 0.4 }, 0.8, MgPerDl { val: 0.5 }, 145.0, 4.5)?
+    assert low.score == 6i64
+
+    let high = meld_3_0(.Female, MgPerDl { val: 25.0 }, 4.5, MgPerDl { val: 5.0 }, 118.0, 1.2)?
+    assert high.score == 40i64
+
+    let mid = meld_3_0(.Female, MgPerDl { val: 3.0 }, 1.8, MgPerDl { val: 1.8 }, 131.0, 2.8)?
+    assert mid.score >= 20i64 && mid.score <= 30i64
+}
+
+test "cha2ds2_vasc_scoring" {
+    let zero = cha2ds2_vasc(Cha2ds2VascInput {
+        chf: false,
+        hypertension: false,
+        age_years: 45u64,
+        diabetes: false,
+        stroke_or_tia: false,
+        vascular_disease: false,
+        sex: .Male,
+    })
+    assert zero == 0u64
+
+    let max_s = cha2ds2_vasc(Cha2ds2VascInput {
+        chf: true,
+        hypertension: true,
+        age_years: 80u64,
+        diabetes: true,
+        stroke_or_tia: true,
+        vascular_disease: true,
+        sex: .Female,
+    })
+    assert max_s == 9u64
+}
+
+test "qtc_fixed_point_at_60bpm" {
+    let r = qtc_all(Ms { val: 400.0 }, Bpm { val: 60.0 })?
+    assert std.f64.abs(r.rr_ms.val - 1000.0) < 1e-9
+    assert std.f64.abs(r.bazett_ms.val - 400.0) < 1e-9
+    assert std.f64.abs(r.fridericia_ms.val - 400.0) < 1e-9
+    assert std.f64.abs(r.hodges_ms.val - 400.0) < 1e-9
+}
+
+test "ledd_calculation" {
+    let items: Vec<LeddItem> = [
+        LeddItem { drug: "levodopa_ir", mg_per_day: 400.0 },
+        LeddItem { drug: "levodopa_cr", mg_per_day: 200.0 },
+        LeddItem { drug: "pramipexole", mg_per_day: 1.5 },
+        LeddItem { drug: "rasagiline", mg_per_day: 1.0 },
+    ]
+    let res = compute_ledd(items.view_of())?
+    assert std.f64.abs(res.total_ledd_mg - 800.0) < 1e-6
+    assert res.item_count == 4u64
+}
+
+test "medunits_eval_json_summary_and_error" {
+    let out = eval_json("{\"op\":\"summary\",\"sex\":\"female\",\"age_years\":70}")
+    assert out.contains("\"ok\":true")
+    assert out.contains("\"ledd_mg\":650")
+    assert out.contains("non-diagnostic")
+
+    let bad = eval_json("{\"op\":\"egfr\",\"creatinine_mg_dl\":-1}")
+    assert bad.contains("\"ok\":false")
+}
+
+test "regression_istradefylline_adjunct_rule_and_input_validation" {
+    // Standalone istradefylline without levodopa must error
+    let alone: Vec<LeddItem> = [LeddItem { drug: "istradefylline", mg_per_day: 20.0 }]
+    let alone_err = try { let _ = compute_ledd(alone.view_of())?; false } catch { MedUnitError.InvalidInput { .. } => true, MedUnitError.OutOfRange { .. } => false }
+    assert alone_err
+
+    // With 400 mg levodopa IR, Jost 2023 adds 0.2 * 400 = 80 mg -> 480 mg total
+    let combo: Vec<LeddItem> = [
+        LeddItem { drug: "levodopa_ir", mg_per_day: 400.0 },
+        LeddItem { drug: "istradefylline", mg_per_day: 20.0 },
+    ]
+    let res = compute_ledd(combo.view_of())?
+    assert std.f64.abs(res.total_ledd_mg - 480.0) < 1e-6
+
+    assert eval_json("{\"op\":\"convert\",\"glucose_mmol_l\":-5}").contains("\"ok\":false")
+    assert eval_json("{\"op\":\"egfr\",\"sex\":\"unknown\",\"age_years\":50,\"creatinine_mg_dl\":1.0}").contains("\"ok\":false")
+}
+
+test "verify_property_egfr_monotone_in_creatinine_and_age" {
+    verify.property(.{ seed: 202611u64, trials: 150u64, name: "egfr_monotone" }) { mut t =>
+        let cr1 = 0.4 + t.pick(400u64).to_f64() * 0.01
+        let cr2 = cr1 + 0.05 + t.pick(200u64).to_f64() * 0.01
+        let age1 = 18.0 + t.pick(70u64).to_f64()
+        let age2 = age1 + 1.0 + t.pick(20u64).to_f64()
+        let sex = if t.pick(2u64) == 0u64 { BiologicalSex.Female } else { BiologicalSex.Male }
+        let e1 = ckd_epi_2021_egfr(MgPerDl { val: cr1 }, age1, sex) catch { MedUnitError.OutOfRange { .. } => return false, MedUnitError.InvalidInput { .. } => return false }
+        let e2 = ckd_epi_2021_egfr(MgPerDl { val: cr2 }, age1, sex) catch { MedUnitError.OutOfRange { .. } => return false, MedUnitError.InvalidInput { .. } => return false }
+        let e3 = ckd_epi_2021_egfr(MgPerDl { val: cr1 }, age2, sex) catch { MedUnitError.OutOfRange { .. } => return false, MedUnitError.InvalidInput { .. } => return false }
+        e2.egfr < e1.egfr && e3.egfr < e1.egfr && e1.egfr > 0.0
+    }
+}
+
+test "verify_property_meld3_bounded_and_monotone" {
+    verify.property(.{ seed: 202612u64, trials: 150u64, name: "meld3_bounds_monotone" }) { mut t =>
+        let b1 = 0.5 + t.pick(200u64).to_f64() * 0.1
+        let b2 = b1 + 0.5 + t.pick(100u64).to_f64() * 0.1
+        let inr = 1.0 + t.pick(300u64).to_f64() * 0.01
+        let cr = 1.0 + t.pick(250u64).to_f64() * 0.01
+        let na = 120.0 + t.pick(25u64).to_f64()
+        let alb = 1.5 + t.pick(30u64).to_f64() * 0.1
+        let m1 = meld_3_0(.Male, MgPerDl { val: b1 }, inr, MgPerDl { val: cr }, na, alb) catch { MedUnitError.OutOfRange { .. } => return false, MedUnitError.InvalidInput { .. } => return false }
+        let m2 = meld_3_0(.Male, MgPerDl { val: b2 }, inr, MgPerDl { val: cr }, na, alb) catch { MedUnitError.OutOfRange { .. } => return false, MedUnitError.InvalidInput { .. } => return false }
+        m1.score >= 6i64 && m1.score <= 40i64 && m2.score >= 6i64 && m2.score <= 40i64 && m2.score >= m1.score
+    }
+}
+
+test "verify_property_glucose_roundtrip" {
+    verify.property(.{ seed: 202613u64, trials: 150u64, name: "glucose_roundtrip" }) { mut t =>
+        let x = 0.5 + t.pick(4000u64).to_f64() * 0.01
+        let rt = glucose_mgdl_to_mmol(glucose_mmol_to_mgdl(MmolPerL { val: x })).val
+        std.f64.abs(rt - x) < 1e-9
+    }
+}

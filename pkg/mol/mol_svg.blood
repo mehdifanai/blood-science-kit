@@ -1,0 +1,393 @@
+namespace blood_mol
+
+priv fn elem_color(sym: str) -> str {
+    match sym {
+        "O" => "#e03e52"
+        "N" => "#3b82f6"
+        "S" => "#d4a017"
+        "P" => "#e67e22"
+        "F" | "Cl" => "#22a06b"
+        "Br" => "#a0522d"
+        "I" => "#8b5cf6"
+        "B" => "#db7093"
+        _ => "#e5e1da"
+    }
+}
+
+priv fn escape_xml(s: str) -> str {
+    let out: str = ""
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        match b {
+            38u8 => out.push("&amp;")
+            60u8 => out.push("&lt;")
+            62u8 => out.push("&gt;")
+            34u8 => out.push("&quot;")
+            _ => {
+                if b < 128u8 {
+                    std.text.push_byte(mut out, b)
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn fmt_f(x: f64) -> str {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, 2u8)
+    s
+}
+
+/// Deterministic 2D layout for molecules lacking embedded coordinates (e.g. from SMILES).
+/// Places the largest rings as regular polygons and expands branches radially via BFS.
+pub fn compute_2d_coords(mol: Molecule) -> Vec<(f64, f64)> {
+    let n = mol.atoms.len()
+    let coords: Vec<(f64, f64)> = Vec.filled(n, (0.0, 0.0))
+    if n == 0u64 {
+        return coords
+    }
+    // Check if Molfile already supplied meaningful non-zero 2D coordinates
+    let any_nonzero = for a in mol.atoms {
+        if std.f64.abs(a.x) > 1e-4 || std.f64.abs(a.y) > 1e-4 {
+            break true
+        }
+    } else {
+        false
+    }
+    if any_nonzero {
+        for i in 0u64..n {
+            coords[i] = (mol.atoms[i].x, mol.atoms[i].y)
+        }
+        return coords
+    }
+
+    let bond_len = 36.0
+    let placed: Vec<bool> = Vec.filled(n, false)
+    let adj: Vec<Vec<u64>> = []
+    for _ in 0u64..n {
+        adj.push([])
+    }
+    for b in mol.bonds {
+        adj[b.a].push(b.b)
+        adj[b.b].push(b.a)
+    }
+
+    let rings = perceive_sssr(mol)
+    // Place first ring centered at origin
+    let comp_offset_x = 0.0
+    if rings.len() > 0u64 {
+        let r0 = rings[0u64]
+        let k = r0.len()
+        if k >= 3u64 {
+            let kf = k.to_f64()
+            let rad = bond_len / (2.0 * std.f64.sin(std.f64.PI / kf))
+            for i in 0u64..k {
+                let ang = -std.f64.HALF_PI + std.f64.TAU * i.to_f64() / kf
+                coords[r0[i]] = (rad * std.f64.cos(ang), rad * std.f64.sin(ang))
+                placed[r0[i]] = true
+            }
+            comp_offset_x = rad * 2.4
+        }
+    }
+
+    // Place fused/additional rings sharing >= 2 placed atoms or >= 1 placed atom
+    for r_idx in 1u64..rings.len() {
+        let r = rings[r_idx]
+        let k = r.len()
+        if k < 3u64 { continue }
+        let shared: Vec<u64> = []
+        for i in 0u64..k {
+            if placed[r[i]] { shared.push(i) }
+        }
+        if shared.len() == 2u64 {
+            let p0 = shared[0u64]
+            let p1 = shared[1u64]
+            let a0 = r[p0]
+            let a1 = r[p1]
+            let (x0, y0) = coords[a0]
+            let (x1, y1) = coords[a1]
+            let mx = (x0 + x1) * 0.5
+            let my = (y0 + y1) * 0.5
+            let dx = x1 - x0
+            let dy = y1 - y0
+            let d = std.f64.hypot(dx, dy)
+            if d > 1e-4 {
+                let nx = -dy / d
+                let ny = dx / d
+                // Pick outward normal away from centroid of placed atoms
+                let cx: f64 = 0.0
+                let cy: f64 = 0.0
+                let cnt: f64 = 0.0
+                for j in 0u64..n {
+                    if placed[j] {
+                        let (px, py) = coords[j]
+                        cx += px
+                        cy += py
+                        cnt += 1.0
+                    }
+                }
+                if cnt > 0.0 {
+                    cx /= cnt
+                    cy /= cnt
+                }
+                let dot = (mx + nx - cx) * (mx + nx - cx) + (my + ny - cy) * (my + ny - cy)
+                let dot_neg = (mx - nx - cx) * (mx - nx - cx) + (my - ny - cy) * (my - ny - cy)
+                if dot_neg > dot {
+                    nx = -nx
+                    ny = -ny
+                }
+                let kf = k.to_f64()
+                let rad = bond_len / (2.0 * std.f64.sin(std.f64.PI / kf))
+                let apothem = rad * std.f64.cos(std.f64.PI / kf)
+                let rcx = mx + nx * apothem
+                let rcy = my + ny * apothem
+                let ang0 = std.f64.atan2(y0 - rcy, x0 - rcx)
+                let ang1 = std.f64.atan2(y1 - rcy, x1 - rcx)
+                let step = std.f64.TAU / kf
+                let diff = ang1 - ang0
+                while diff > std.f64.PI { diff -= std.f64.TAU }
+                while diff < -std.f64.PI { diff += std.f64.TAU }
+                let sign: f64 = if diff >= 0.0 { 1.0 } else { -1.0 }
+                let d_idx = if p1 >= p0 { p1 - p0 } else { k - p0 + p1 }
+                if d_idx > 1u64 { sign = -sign }
+                for i in 0u64..k {
+                    if !placed[r[i]] {
+                        let off_i = ((i + k - p0) % k).to_f64()
+                        let ang = ang0 + sign * step * off_i
+                        coords[r[i]] = (rcx + rad * std.f64.cos(ang), rcy + rad * std.f64.sin(ang))
+                        placed[r[i]] = true
+                    }
+                }
+            }
+        } else if shared.len() == 1u64 {
+            // Spiro ring sharing a single placed vertex
+            let p0 = shared[0u64]
+            let a0 = r[p0]
+            let (x0, y0) = coords[a0]
+            let sum_dx: f64 = 0.0
+            let sum_dy: f64 = 0.0
+            for nb in adj[a0] {
+                if placed[nb] {
+                    let (px, py) = coords[nb]
+                    let vdx = x0 - px
+                    let vdy = y0 - py
+                    let vl = std.f64.hypot(vdx, vdy)
+                    if vl > 1e-4 {
+                        sum_dx += vdx / vl
+                        sum_dy += vdy / vl
+                    }
+                }
+            }
+            let out_ang = if std.f64.hypot(sum_dx, sum_dy) > 1e-4 {
+                std.f64.atan2(sum_dy, sum_dx)
+            } else {
+                0.0
+            }
+            let kf = k.to_f64()
+            let rad = bond_len / (2.0 * std.f64.sin(std.f64.PI / kf))
+            let rcx = x0 + rad * std.f64.cos(out_ang)
+            let rcy = y0 + rad * std.f64.sin(out_ang)
+            let ang0 = out_ang + std.f64.PI
+            let step = std.f64.TAU / kf
+            for i in 0u64..k {
+                if !placed[r[i]] {
+                    let off_i = ((i + k - p0) % k).to_f64()
+                    let ang = ang0 + step * off_i
+                    coords[r[i]] = (rcx + rad * std.f64.cos(ang), rcy + rad * std.f64.sin(ang))
+                    placed[r[i]] = true
+                }
+            }
+        }
+    }
+
+    // BFS expand from already-placed ring atoms first, then any remaining disconnected components.
+    while true {
+        let queue: Vec<u64> = []
+        for s in 0u64..n {
+            if placed[s] {
+                queue.push(s)
+            }
+        }
+        if queue.is_empty() {
+            coords[0u64] = (comp_offset_x, 0.0)
+            placed[0u64] = true
+            comp_offset_x += 90.0
+            queue.push(0u64)
+        }
+        let q_head: u64 = 0u64
+        while q_head < queue.len() {
+            let u = queue[q_head]
+            q_head += 1u64
+            let (ux, uy) = coords[u]
+            let unplaced: Vec<u64> = []
+            let sum_ox: f64 = 0.0
+            let sum_oy: f64 = 0.0
+            let placed_cnt: u64 = 0u64
+            for nb in adj[u] {
+                if placed[nb] {
+                    let (px, py) = coords[nb]
+                    let vdx = ux - px
+                    let vdy = uy - py
+                    let vl = std.f64.hypot(vdx, vdy)
+                    if vl > 1e-4 {
+                        sum_ox += vdx / vl
+                        sum_oy += vdy / vl
+                        placed_cnt += 1u64
+                    }
+                } else {
+                    unplaced.push(nb)
+                }
+            }
+            let has_parent = placed_cnt > 0u64
+            let parent_ang: f64 = if has_parent && std.f64.hypot(sum_ox, sum_oy) > 1e-4 {
+                std.f64.atan2(sum_oy, sum_ox)
+            } else {
+                0.0
+            }
+            let m = unplaced.len()
+            if m == 0u64 { continue }
+            for idx in 0u64..m {
+                let nb = unplaced[idx]
+                if placed[nb] { continue }
+                let ang = if !has_parent {
+                    if m == 1u64 {
+                        -std.f64.PI / 6.0
+                    } else {
+                        std.f64.TAU * idx.to_f64() / m.to_f64()
+                    }
+                } else if m == 1u64 {
+                    // Alternating zigzag for chains
+                    let zig = if (u % 2u64) == 0u64 { 0.52 } else { -0.52 }
+                    parent_ang + zig
+                } else if m == 2u64 {
+                    parent_ang + (if idx == 0u64 { 1.0472 } else { -1.0472 })
+                } else {
+                    let spread = std.f64.TAU * (idx.to_f64() + 1.0) / (m.to_f64() + 1.0)
+                    parent_ang + std.f64.PI + spread
+                }
+                coords[nb] = (ux + bond_len * std.f64.cos(ang), uy + bond_len * std.f64.sin(ang))
+                placed[nb] = true
+                queue.push(nb)
+            }
+        }
+        // Check if any disconnected component remains unplaced
+        let next_seed: i64 = -1i64
+        for s in 0u64..n {
+            if !placed[s] {
+                next_seed = s.to_i64()
+                break
+            }
+        }
+        if next_seed < 0i64 { break }
+        let ns = next_seed.to_u64()
+        coords[ns] = (comp_offset_x, 0.0)
+        placed[ns] = true
+        comp_offset_x += 90.0
+    }
+    coords
+}
+
+/// Render a molecule as a self-contained, CSP-safe pure-SVG 2D structural diagram.
+pub fn render_svg(mol: Molecule) -> str {
+    let n = mol.atoms.len()
+    if n == 0u64 {
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 140\" role=\"img\" aria-label=\"Empty molecule\"></svg>"
+    }
+    let coords = compute_2d_coords(mol)
+    let (min_x, max_x) = (coords[0u64].0, coords[0u64].0)
+    let (min_y, max_y) = (coords[0u64].1, coords[0u64].1)
+    for p in coords {
+        if p.0 < min_x { min_x = p.0 }
+        if p.0 > max_x { max_x = p.0 }
+        if p.1 < min_y { min_y = p.1 }
+        if p.1 > max_y { max_y = p.1 }
+    }
+    let pad = 34.0
+    let w = std.f64.max((max_x - min_x) + pad * 2.0, 120.0)
+    let h = std.f64.max((max_y - min_y) + pad * 2.0, 100.0)
+    let ox = (w - (max_x - min_x)) * 0.5 - min_x
+    let oy = (h - (max_y - min_y)) * 0.5 - min_y
+
+    let rings = perceive_sssr(mol)
+    let s: str = ""
+    s.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${fmt_f(w)} ${fmt_f(h)}\" role=\"img\" aria-label=\"2D molecular structure ${escape_xml(molecular_formula(mol))}\">")
+    s.push("<g stroke-linecap=\"round\" stroke-linejoin=\"round\">")
+    for b in mol.bonds {
+        let (x1, y1) = (coords[b.a].0 + ox, coords[b.a].1 + oy)
+        let (x2, y2) = (coords[b.b].0 + ox, coords[b.b].1 + oy)
+        let dx = x2 - x1
+        let dy = y2 - y1
+        let len = std.f64.hypot(dx, dy)
+        let nx: f64 = if len > 1e-4 { -dy / len } else { 0.0 }
+        let ny: f64 = if len > 1e-4 { dx / len } else { 1.0 }
+        if b.is_aromatic {
+            // Orient dashed aromatic bond strictly toward the centroid of its containing ring
+            let mx = (x1 + x2) * 0.5
+            let my = (y1 + y2) * 0.5
+            for r in rings {
+                if r.contains(b.a) && r.contains(b.b) && r.len() >= 3u64 {
+                    let rcx: f64 = 0.0
+                    let rcy: f64 = 0.0
+                    for ra in r {
+                        rcx += coords[ra].0 + ox
+                        rcy += coords[ra].1 + oy
+                    }
+                    rcx /= r.len().to_f64()
+                    rcy /= r.len().to_f64()
+                    if (rcx - mx) * nx + (rcy - my) * ny < 0.0 {
+                        nx = -nx
+                        ny = -ny
+                    }
+                    break
+                }
+            }
+            let off = 3.2
+            s.push("<line x1=\"${fmt_f(x1)}\" y1=\"${fmt_f(y1)}\" x2=\"${fmt_f(x2)}\" y2=\"${fmt_f(y2)}\" stroke=\"currentColor\" stroke-width=\"1.8\"/>")
+            s.push("<line x1=\"${fmt_f(x1 + nx * off)}\" y1=\"${fmt_f(y1 + ny * off)}\" x2=\"${fmt_f(x2 + nx * off)}\" y2=\"${fmt_f(y2 + ny * off)}\" stroke=\"#c81634\" stroke-width=\"1.4\" stroke-dasharray=\"4 3\"/>")
+        } else {
+            match b.order {
+                .Double => {
+                    let off = 2.2
+                    s.push("<line x1=\"${fmt_f(x1 + nx * off)}\" y1=\"${fmt_f(y1 + ny * off)}\" x2=\"${fmt_f(x2 + nx * off)}\" y2=\"${fmt_f(y2 + ny * off)}\" stroke=\"currentColor\" stroke-width=\"1.6\"/>")
+                    s.push("<line x1=\"${fmt_f(x1 - nx * off)}\" y1=\"${fmt_f(y1 - ny * off)}\" x2=\"${fmt_f(x2 - nx * off)}\" y2=\"${fmt_f(y2 - ny * off)}\" stroke=\"currentColor\" stroke-width=\"1.6\"/>")
+                }
+                .Triple => {
+                    let off = 3.2
+                    s.push("<line x1=\"${fmt_f(x1)}\" y1=\"${fmt_f(y1)}\" x2=\"${fmt_f(x2)}\" y2=\"${fmt_f(y2)}\" stroke=\"currentColor\" stroke-width=\"1.4\"/>")
+                    s.push("<line x1=\"${fmt_f(x1 + nx * off)}\" y1=\"${fmt_f(y1 + ny * off)}\" x2=\"${fmt_f(x2 + nx * off)}\" y2=\"${fmt_f(y2 + ny * off)}\" stroke=\"currentColor\" stroke-width=\"1.4\"/>")
+                    s.push("<line x1=\"${fmt_f(x1 - nx * off)}\" y1=\"${fmt_f(y1 - ny * off)}\" x2=\"${fmt_f(x2 - nx * off)}\" y2=\"${fmt_f(y2 - ny * off)}\" stroke=\"currentColor\" stroke-width=\"1.4\"/>")
+                }
+                _ => {
+                    s.push("<line x1=\"${fmt_f(x1)}\" y1=\"${fmt_f(y1)}\" x2=\"${fmt_f(x2)}\" y2=\"${fmt_f(y2)}\" stroke=\"currentColor\" stroke-width=\"1.8\"/>")
+                }
+            }
+        }
+    }
+    s.push("</g>")
+    // Render heteroatom and charged/isotopic labels with halo mask
+    s.push("<g font-family=\"ui-monospace, Consolas, monospace\" font-size=\"12\" font-weight=\"700\" text-anchor=\"middle\" dominant-baseline=\"central\">")
+    for i in 0u64..n {
+        let a = mol.atoms[i]
+        let show = a.symbol != "C" || a.formal_charge != 0i8 || a.isotope > 0u16 || n == 1u64
+        if !show { continue }
+        let (ax, ay) = (coords[i].0 + ox, coords[i].1 + oy)
+        let lbl = escape_xml(a.symbol)
+        let imp_h = implicit_h_count(mol, i)
+        if imp_h == 1u8 && a.symbol != "C" {
+            lbl.push("H")
+        } else if imp_h > 1u8 && a.symbol != "C" {
+            lbl.push("H$imp_h")
+        }
+        if a.formal_charge > 0i8 {
+            lbl.push("+")
+        } else if a.formal_charge < 0i8 {
+            lbl.push("-")
+        }
+        let col = if a.symbol == "C" { "currentColor" } else { elem_color(a.symbol) }
+        s.push("<circle cx=\"${fmt_f(ax)}\" cy=\"${fmt_f(ay)}\" r=\"9\" fill=\"var(--mol-bg, #121110)\"/>")
+        s.push("<text x=\"${fmt_f(ax)}\" y=\"${fmt_f(ay)}\" fill=\"$col\">$lbl</text>")
+    }
+    s.push("</g></svg>")
+    s
+}

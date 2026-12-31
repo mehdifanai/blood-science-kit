@@ -1,0 +1,115 @@
+namespace blood_hgvs
+
+test "hgvs_parser_variants_and_intronic_offsets" {
+    let v1 = parse_hgvs("NM_000001.1:c.100+1G>T")?
+    assert v1.reference == "NM_000001.1"
+    assert v1.coord_kind == .Coding
+    assert v1.pos_start == 100u64
+    assert v1.offset_start == 1i64
+    assert v1.edit_kind == .Sub
+    assert v1.ref_allele == "G" && v1.alt_allele == "T"
+
+    let v2 = parse_hgvs("g.12_15del")?
+    assert v2.coord_kind == .Genomic && v2.pos_start == 12u64 && v2.pos_end == 15u64 && v2.edit_kind == .Del
+
+    let v3 = parse_hgvs("c.5_6insATG")?
+    assert v3.edit_kind == .Ins && v3.alt_allele == "ATG"
+
+    let v4 = parse_hgvs("c.7_9dup")?
+    assert v4.edit_kind == .Dup
+
+    let v5 = parse_hgvs("c.10_12delinsGG")?
+    assert v5.edit_kind == .DelIns && v5.alt_allele == "GG"
+
+    let v6 = parse_hgvs("NP_000001.1:p.Gly12Asp")?
+    assert v6.coord_kind == .Protein && v6.pos_start == 12u64 && v6.ref_allele == "Gly" && v6.alt_allele == "Asp"
+}
+
+test "spdi_left_alignment_in_homopolymer" {
+    // Sequence: "ATCGGGGAT" -> deleting 'G' at index 6 must left-align to index 3!
+    provide { InMemoryRefSeqCap("NC_SYNTH.1", "ATCGGGGAT") } {
+        let sp = normalize_spdi(6u64, "G", "")?
+        assert sp.pos0 == 3u64
+        assert sp.deleted == "G"
+        assert sp.inserted == ""
+        // Insertion of 'G' after index 7 must left-align to index 3!
+        let ins = normalize_spdi(7u64, "", "G")?
+        assert ins.pos0 == 3u64
+        assert ins.deleted == ""
+        assert ins.inserted == "G"
+    }
+}
+
+test "cpic_five_genes_educational_lookup" {
+    let .Some(d6) = lookup_cpic_diplotype("CYP2D6", "*4/*4") else {
+        assert false
+        return
+    }
+    assert d6.phenotype == "Poor Metabolizer"
+
+    let .Some(c19) = lookup_cpic_diplotype("CYP2C19", "*2/*17") else {
+        assert false
+        return
+    }
+    assert c19.phenotype == "Intermediate Metabolizer"
+
+    let .Some(slco) = lookup_cpic_diplotype("SLCO1B1", "*1/*15") else {
+        assert false
+        return
+    }
+    assert slco.phenotype == "Decreased Function"
+
+    let .Some(dpyd) = lookup_cpic_diplotype("DPYD", "*1/*2A") else {
+        assert false
+        return
+    }
+    assert dpyd.phenotype == "Intermediate Metabolizer"
+
+    let .Some(tpmt) = lookup_cpic_diplotype("TPMT", "*3A/*3A") else {
+        assert false
+        return
+    }
+    assert tpmt.phenotype == "Poor Metabolizer"
+    assert tpmt.disclaimer.contains("non-diagnostic")
+}
+
+test "regression_hgvs_guards_protein_range_and_cyp2d6_2019_scores" {
+    let dup_gt = try { let _ = parse_hgvs("c.2A>G>T")?; false } catch { HgvsError.SyntaxError { .. } => true, HgvsError.OutOfBounds { .. } => false }
+    assert dup_gt
+    let rev_rng = try { let _ = parse_hgvs("c.10_5del")?; false } catch { HgvsError.SyntaxError { .. } => true, HgvsError.OutOfBounds { .. } => false }
+    assert rev_rng
+    let p_del = parse_hgvs("p.Trp24_Cys25del")?
+    assert p_del.coord_kind == .Protein && p_del.edit_kind == .Del && p_del.pos_start == 24u64 && p_del.pos_end == 25u64
+    let oob_json = normalize_json("{\"hgvs\":\"c.999A>G\",\"ref_seq\":\"ACGT\"}")
+    assert oob_json.contains("\"ok\":false")
+    let .Some(s1_41) = lookup_cpic_diplotype("CYP2D6", "*1/*41") else { assert false; return }
+    assert std.f64.abs(s1_41.activity_score - 1.5) < 1e-9 && s1_41.phenotype == "Normal Metabolizer"
+    let .Some(s10_10) = lookup_cpic_diplotype("CYP2D6", "*10/*10") else { assert false; return }
+    assert std.f64.abs(s10_10.activity_score - 0.5) < 1e-9 && s10_10.phenotype == "Intermediate Metabolizer"
+}
+
+test "verify_property_spdi_normalization_idempotent" {
+    let seq = "ACGTGTGTGTAAAACCCCGGGGATATATACGCGCGT"
+    verify.property(.{ seed: 202651u64, trials: 200u64, name: "spdi_idempotent" }) { mut t =>
+        let pos0 = t.pick(seq.len() - 4u64)
+        let dlen = t.pick(4u64)
+        let del: str = seq[pos0..pos0 + dlen].clone()
+        let ilen = t.pick(4u64)
+        let alphabet: Vec<str> = ["A", "C", "G", "T"]
+        let ins = ""
+        for _ in 0u64..ilen {
+            ins.push(alphabet[t.pick(4u64)])
+        }
+        provide { InMemoryRefSeqCap("NC_TEST.1", seq) } {
+            let n1 = normalize_spdi(pos0, del, ins) catch {
+                HgvsError.SyntaxError { .. } => return false
+                HgvsError.OutOfBounds { .. } => return false
+            }
+            let n2 = normalize_spdi(n1.pos0, n1.deleted, n1.inserted) catch {
+                HgvsError.SyntaxError { .. } => return false
+                HgvsError.OutOfBounds { .. } => return false
+            }
+            n1 == n2
+        }
+    }
+}

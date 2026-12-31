@@ -1,0 +1,115 @@
+namespace blood_cdisc
+
+test "ibm370_missing_values_preserved" {
+    let std_miss = ibm370_to_sas_number(0x2E00000000000000u64)
+    let us_miss = ibm370_to_sas_number(0x5F00000000000000u64)
+    let a_miss = ibm370_to_sas_number(0x4100000000000000u64)
+    let z_miss = ibm370_to_sas_number(0x5A00000000000000u64)
+    assert std_miss is .Missing { kind: .Standard }
+    assert us_miss is .Missing { kind: .Underscore }
+    assert a_miss is .Missing { kind: .Letter { ch: 0x41u8 } }
+    assert z_miss is .Missing { kind: .Letter { ch: 0x5Au8 } }
+}
+
+test "ibm370_known_values" {
+    // 1.0 in IBM-370 = 0x4110000000000000
+    assert ieee_to_ibm370(1.0) == 0x4110000000000000u64
+    // -1.0 = 0xC110000000000000
+    assert ieee_to_ibm370(-1.0) == 0xC110000000000000u64
+    // 0.5 = 0x4080000000000000
+    assert ieee_to_ibm370(0.5) == 0x4080000000000000u64
+    let back = ibm370_to_sas_number(ieee_to_ibm370(120.5))
+    if back is .Value { val } {
+        assert std.f64.abs(val - 120.5) < 1e-12
+    } else {
+        assert false
+    }
+}
+
+test "synthetic_xpt_v5_parse_roundtrip" {
+    let raw = build_synthetic_xpt_v5()
+    let ds = parse_xpt(raw.view_of())?
+    assert ds.version == "v5"
+    assert ds.variables.len() == 3u64
+    assert ds.variables[0u64].name == "USUBJID"
+    assert ds.rows.len() == 2u64
+    let row0 = ds.rows[0u64]
+    let row1 = ds.rows[1u64]
+    if row0[1u64] is .Num { val: .Value { val: x } } {
+        assert std.f64.abs(x - 120.5) < 1e-9
+    } else {
+        assert false
+    }
+    assert row1[1u64] is .Num { val: .Missing { kind: .Letter { ch: 0x41u8 } } }
+}
+
+test "sdtm_and_define_xml_validation" {
+    let vars: Vec<SdtmVarSpec> = [
+        SdtmVarSpec { name: "STUDYID", label: "Study Identifier", sample_date: "" },
+        SdtmVarSpec { name: "DOMAIN", label: "Domain Abbreviation", sample_date: "" },
+        SdtmVarSpec { name: "USUBJID", label: "Unique Subject Identifier", sample_date: "" },
+        SdtmVarSpec { name: "VSSEQ", label: "Sequence Number", sample_date: "" },
+        SdtmVarSpec { name: "VSTESTCD", label: "Vital Signs Test Short Name", sample_date: "" },
+        SdtmVarSpec { name: "VSTEST", label: "Vital Signs Test Name", sample_date: "" },
+        SdtmVarSpec { name: "VSDTC", label: "Date/Time of Measurements", sample_date: "2024-02-29" },
+    ]
+    let ok = validate_sdtm_domain("VS", vars.view_of())
+    assert ok.valid && ok.error_count == 0u64
+
+    let bad_vars: Vec<SdtmVarSpec> = [
+        SdtmVarSpec { name: "TOOLONGNAME", label: "A label that is deliberately longer than forty characters total", sample_date: "2025-02-29" },
+    ]
+    let bad = validate_sdtm_domain("VS", bad_vars.view_of())
+    assert !bad.valid && bad.error_count >= 4u64
+
+    let xml_ok = "<ODM def:DefineVersion=\"2.1\"><Study><MetaDataVersion><ItemGroupDef Name=\"VS\"><ItemDef Name=\"USUBJID\" def:Label=\"Unique Subject Identifier\"/></ItemGroupDef></MetaDataVersion></Study></ODM>"
+    assert validate_define_xml_21(xml_ok).valid
+}
+
+test "regression_xpt_v8_headers_iso_frac_sec_and_itemdef_boundary" {
+    assert is_valid_iso8601_partial("2026-04-12T10:20:30.123Z")
+    assert !is_valid_iso8601_partial("2026-04-12T10:20:30.Z")
+    let xml_extra = "<ODM def:DefineVersion=\"2.1\"><Study><MetaDataVersion><ItemGroupDef Name=\"VS\"><ItemDef Name=\"USUBJID\" def:Label=\"ID\"/><ItemDefExtra Name=\"TOOLONGNAME123\"/></ItemGroupDef></MetaDataVersion></Study></ODM>"
+    assert validate_define_xml_21(xml_extra).valid
+
+    // Convert v5 synthetic XPT headers to v8 (LIBV8 / NAMSTV8 / OBSV8) and parse
+    let v5 = build_synthetic_xpt_v5()
+    let v8 = std.bytes.Bytes.with_capacity(v5.len())
+    let recs = v5.len() / 80u64
+    for r in 0u64..recs {
+        let base = r * 80u64
+        let line: str = ""
+        for k in 0u64..80u64 {
+            let b = v5[base + k]
+            if b < 128u8 { std.text.push_byte(mut line, b) } else { std.text.push_byte(mut line, 32u8) }
+        }
+        if r == 0u64 {
+            v8.push_str("HEADER RECORD*******LIBV8   HEADER RECORD!!!!!!!000000000000000000000000000000  ")
+        } else if line.starts_with("HEADER RECORD*******NAMESTR") {
+            v8.push_str("HEADER RECORD*******NAMSTV8 HEADER RECORD!!!!!!!000000000300000000000000000000  ")
+        } else if line.starts_with("HEADER RECORD*******OBS ") {
+            v8.push_str("HEADER RECORD*******OBSV8   HEADER RECORD!!!!!!!000000000000000000000000000000  ")
+        } else {
+            v8.push_bytes(v5[base..base + 80u64])
+        }
+    }
+    let ds = parse_xpt(v8.view_of())?
+    assert ds.version == "v8" && ds.variables.len() == 3u64 && ds.rows.len() == 2u64
+}
+
+test "verify_property_ibm370_float_roundtrip" {
+    verify.property(.{ seed: 202631u64, trials: 200u64, name: "ibm370_roundtrip" }) { mut t =>
+        let sign = if t.pick(2u64) == 0u64 { 1.0 } else { -1.0 }
+        let exp = (t.pick(60u64).to_i64() - 30i64).to_f64()
+        let mant = 1.0 + t.pick(1000000u64).to_f64() / 1000000.0
+        let v = sign * mant * std.f64.pow(2.0, exp)
+        let ibm = ieee_to_ibm370(v)
+        match ibm370_to_sas_number(ibm) {
+            .Value { val: rt } => {
+                let rel = std.f64.abs(rt - v) / std.f64.max(std.f64.abs(v), 1e-30)
+                rel < 1e-13
+            }
+            .Missing { .. } => false
+        }
+    }
+}

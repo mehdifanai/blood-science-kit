@@ -1,0 +1,180 @@
+namespace blood_csl
+
+priv fn is_digit_b(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+/// Validate an ORCID identifier using ISO 7064 Mod 11-2 check digit rules.
+/// Accepts hyphenated (`0000-0002-1825-0097`) or compact 16-char form, with final `X`/`x` allowed.
+pub fn validate_orcid(raw: str) -> bool {
+    let s: str = raw.trim().clone()
+    let digits: Vec<u8> = []
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 45u8 {
+            continue
+        }
+        digits.push(b)
+    }
+    if digits.len() != 16u64 {
+        return false
+    }
+    let total: u64 = 0u64
+    for i in 0u64..15u64 {
+        let b = digits[i]
+        if !is_digit_b(b) {
+            return false
+        }
+        total = (total + (b - 48u8).to_u64()) * 2u64
+    }
+    let rem = total % 11u64
+    let chk = (12u64 - rem) % 11u64
+    let last = digits[15u64]
+    if chk == 10u64 {
+        last == 88u8 || last == 120u8 // 'X' or 'x'
+    } else {
+        is_digit_b(last) && (last - 48u8).to_u64() == chk
+    }
+}
+
+/// Compute ISO 7064 Mod 11-2 check character for a 15-digit ORCID body.
+pub fn orcid_check_char(body15: str) -> Option<u8> {
+    if body15.len() != 15u64 {
+        return .None
+    }
+    let total: u64 = 0u64
+    for i in 0u64..15u64 {
+        let b = body15.byte(i)
+        if !is_digit_b(b) {
+            return .None
+        }
+        total = (total + (b - 48u8).to_u64()) * 2u64
+    }
+    let chk = (12u64 - (total % 11u64)) % 11u64
+    if chk == 10u64 {
+        .Some(88u8)
+    } else {
+        .Some(48u8 + chk.to_u8())
+    }
+}
+
+/// Structural DOI validation (`10.<>=4 digits>/<non-empty non-whitespace suffix>`).
+pub fn validate_doi(raw: str) -> bool {
+    let raw_t = raw.trim()
+    let s: str = if raw_t.starts_with("https://doi.org/") {
+        raw_t[16u64..raw_t.len()].clone()
+    } else if raw_t.starts_with("http://doi.org/") {
+        raw_t[15u64..raw_t.len()].clone()
+    } else if raw_t.starts_with("doi:") || raw_t.starts_with("DOI:") {
+        raw_t[4u64..raw_t.len()].trim().clone()
+    } else {
+        raw_t.clone()
+    }
+    if !s.starts_with("10.") {
+        return false
+    }
+    let slash = s.find("/") catch { NotFound {} => return false }
+    let registrant_len = slash - 3u64
+    if registrant_len < 4u64 {
+        return false
+    }
+    for i in 3u64..slash {
+        if !is_digit_b(s.byte(i)) {
+            return false
+        }
+    }
+    if slash + 1u64 >= s.len() {
+        return false
+    }
+    for i in (slash + 1u64)..s.len() {
+        let b = s.byte(i)
+        if b <= 32u8 || b == 127u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Validate an ISSN (8 chars excluding hyphen, Mod 11 weights 8..2).
+pub fn validate_issn(raw: str) -> bool {
+    let s: str = raw.trim().clone()
+    let chars: Vec<u8> = []
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 45u8 { continue }
+        chars.push(b)
+    }
+    if chars.len() != 8u64 {
+        return false
+    }
+    let sum: u64 = 0u64
+    for i in 0u64..7u64 {
+        if !is_digit_b(chars[i]) {
+            return false
+        }
+        sum += (chars[i] - 48u8).to_u64() * (8u64 - i)
+    }
+    let rem = sum % 11u64
+    let chk = (11u64 - rem) % 11u64
+    let last = chars[7u64]
+    if chk == 10u64 {
+        last == 88u8 || last == 120u8
+    } else {
+        is_digit_b(last) && (last - 48u8).to_u64() == chk
+    }
+}
+
+/// Validate an ISBN-10 (Mod 11 weights 10..1).
+pub fn validate_isbn10(raw: str) -> bool {
+    let s: str = raw.trim().clone()
+    let chars: Vec<u8> = []
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 45u8 || b == 32u8 { continue }
+        chars.push(b)
+    }
+    if chars.len() != 10u64 {
+        return false
+    }
+    let sum: u64 = 0u64
+    for i in 0u64..10u64 {
+        let b = chars[i]
+        let v: u64 = if i == 9u64 && (b == 88u8 || b == 120u8) {
+            10u64
+        } else if is_digit_b(b) {
+            (b - 48u8).to_u64()
+        } else {
+            return false
+        }
+        sum += v * (10u64 - i)
+    }
+    (sum % 11u64) == 0u64
+}
+
+/// Validate an ISBN-13 (Mod 10 alternating weights 1/3, prefix `978` or `979`).
+pub fn validate_isbn13(raw: str) -> bool {
+    let s: str = raw.trim().clone()
+    let chars: Vec<u8> = []
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 45u8 || b == 32u8 { continue }
+        chars.push(b)
+    }
+    if chars.len() != 13u64 {
+        return false
+    }
+    let pfx_ok = chars[0u64] == 57u8 && chars[1u64] == 55u8 && (chars[2u64] == 56u8 || chars[2u64] == 57u8)
+    if !pfx_ok {
+        return false
+    }
+    let sum: u64 = 0u64
+    for i in 0u64..13u64 {
+        let b = chars[i]
+        if !is_digit_b(b) {
+            return false
+        }
+        let w: u64 = if (i % 2u64) == 0u64 { 1u64 } else { 3u64 }
+        sum += (b - 48u8).to_u64() * w
+    }
+    (sum % 10u64) == 0u64
+}

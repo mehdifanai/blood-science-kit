@@ -1,0 +1,11 @@
+*.wasm
+.blood-db/
+.blood/
+bench/*_blood*
+bench/tmp_*
+_site/
+target/
+*.exe
+*.obj
+*.pdb
+*.ilk

@@ -1,0 +1,776 @@
+namespace blood_mavlink
+
+pub const VERSION: str = "0.1.0"
+pub const MAVLINK_V1_STX: u8 = 0xFEu8
+pub const MAVLINK_V2_STX: u8 = 0xFDu8
+pub const MAVLINK_IFLAG_SIGNED: u8 = 0x01u8
+
+pub const MSG_HEARTBEAT: u32 = 0u32
+pub const MSG_SYS_STATUS: u32 = 1u32
+pub const MSG_GLOBAL_POSITION_INT: u32 = 33u32
+pub const MSG_MISSION_ITEM_INT: u32 = 73u32
+
+pub const CRC_EXTRA_HEARTBEAT: u8 = 50u8
+pub const CRC_EXTRA_SYS_STATUS: u8 = 124u8
+pub const CRC_EXTRA_GLOBAL_POSITION_INT: u8 = 104u8
+pub const CRC_EXTRA_MISSION_ITEM_INT: u8 = 38u8
+
+@derive(Show, Eq)
+pub enum MavError {
+    Truncated { detail: str },
+    BadMagic { got: u8 },
+    BadCrc { expected: u16, got: u16 },
+    BadSignature { detail: str },
+    UnsupportedMessage { msg_id: u32 },
+    InvalidField { detail: str },
+}
+
+@derive(Copy, Show, Eq)
+pub enum MavVersion {
+    V1,
+    V2,
+}
+
+@derive(Copy, Show, Eq)
+pub struct HeartbeatMsg {
+    pub custom_mode: u32,
+    pub mav_type: u8,
+    pub autopilot: u8,
+    pub base_mode: u8,
+    pub system_status: u8,
+    pub mavlink_version: u8,
+}
+
+@derive(Copy, Show, Eq)
+pub struct SysStatusMsg {
+    pub voltage_battery_mv: u16,
+    pub current_battery_ca: i16,
+    pub battery_remaining: i8,
+    pub drop_rate_comm: u16,
+    pub errors_comm: u16,
+}
+
+@derive(Copy, Show, Eq)
+pub struct GlobalPositionIntMsg {
+    pub time_boot_ms: u32,
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+    pub alt_mm: i32,
+    pub relative_alt_mm: i32,
+    pub vx_cms: i16,
+    pub vy_cms: i16,
+    pub vz_cms: i16,
+    pub hdg_cdeg: u16,
+}
+
+@derive(Copy, Show)
+pub struct MissionItemIntMsg {
+    pub target_system: u8,
+    pub target_component: u8,
+    pub seq: u16,
+    pub frame: u8,
+    pub command: u16,
+    pub current: u8,
+    pub autocontinue: u8,
+    pub x_e7: i32,
+    pub y_e7: i32,
+    pub z_m: f32,
+}
+
+@derive(Show)
+pub enum MavPayload {
+    Heartbeat { msg: HeartbeatMsg },
+    SysStatus { msg: SysStatusMsg },
+    GlobalPositionInt { msg: GlobalPositionIntMsg },
+    MissionItemInt { msg: MissionItemIntMsg },
+    Raw { bytes: Vec<u8> },
+}
+
+@derive(Show)
+pub struct MavPacket {
+    pub version: MavVersion,
+    pub incompat_flags: u8,
+    pub compat_flags: u8,
+    pub seq: u8,
+    pub sysid: u8,
+    pub compid: u8,
+    pub msg_id: u32,
+    pub payload_len_wire: u8,
+    pub payload: MavPayload,
+    pub crc: u16,
+    pub signed: bool,
+}
+
+// ============================================================================
+// Pluggable Algebraic Effects (`LinkCap`, `SignCap`)
+// ============================================================================
+
+pub service LinkCap {
+    fn send_frame(frame: [u8])
+    fn sent_count() -> u64
+}
+
+pub service SignCap {
+    fn compute_tag(header_and_payload: [u8], link_id: u8, timestamp_10us: u64) -> Vec<u8>
+    fn verify_tag(header_and_payload: [u8], sig: [u8]) -> bool
+}
+
+pub layer NullLinkCap: LinkCap {
+    fn send_frame(_frame: [u8]) {}
+    fn sent_count() -> u64 { 0u64 }
+}
+
+priv fn link_push_frame(state: view std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>>, frame: [u8]) {
+    let owned = frame.to_vec()
+    std.sync.Shared.with_mutex(state) { mut v =>
+        v.push(move owned)
+    }
+}
+
+priv fn link_sent_count(state: view std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>>) -> u64 {
+    std.sync.Shared.with_mutex(state) { mut v => v.len() }
+}
+
+priv fn link_release(move state: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>>) {
+    std.sync.Shared.release_mutex(move state)
+}
+
+pub layer RecordingLinkCap: LinkCap {
+    let frames: std.sync.Shared<std.sync.Mutex<Vec<Vec<u8>>>> =
+        std.sync.Shared.new_mutex<Vec<Vec<u8>>>([])
+    defer link_release(move frames)
+
+    fn send_frame(frame: [u8]) {
+        link_push_frame(frames, frame)
+    }
+    fn sent_count() -> u64 {
+        link_sent_count(frames)
+    }
+}
+
+pub layer UnsignedSignCap: SignCap {
+    fn compute_tag(_header_and_payload: [u8], _link_id: u8, _timestamp_10us: u64) -> Vec<u8> {
+        []
+    }
+    fn verify_tag(_header_and_payload: [u8], sig: [u8]) -> bool {
+        sig.len() == 0u64
+    }
+}
+
+/// Educational non-cryptographic 6-byte signature tag layer (demonstrates pluggable `SignCap`).
+/// Do NOT treat as MAVLink SHA-256 flight authentication.
+pub layer EducationalTagSignCap(key: u64): SignCap {
+    fn compute_tag(header_and_payload: [u8], link_id: u8, timestamp_10us: u64) -> Vec<u8> {
+        let b = std.bytes.Bytes.with_capacity(13u64)
+        b.push_byte(link_id)
+        let ts = timestamp_10us
+        for _ in 0u64..6u64 {
+            b.push_byte((ts & 0xFFu64).to_u8())
+            ts = ts >> 8u64
+        }
+        let h = fnv64_tag(key, header_and_payload, b.view_of())
+        for _ in 0u64..6u64 {
+            b.push_byte((h & 0xFFu64).to_u8())
+            h = h >> 8u64
+        }
+        std.bytes.Bytes.into_vec(move b)
+    }
+    fn verify_tag(header_and_payload: [u8], sig: [u8]) -> bool {
+        if sig.len() != 13u64 {
+            return false
+        }
+        let h = fnv64_tag(key, header_and_payload, sig[0u64..7u64])
+        for i in 0u64..6u64 {
+            if sig[7u64 + i] != (h & 0xFFu64).to_u8() {
+                return false
+            }
+            h = h >> 8u64
+        }
+        true
+    }
+}
+
+@overflow(wrap)
+priv fn fnv64_tag(key: u64, data: [u8], meta: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64 ^ key
+    for b in data {
+        h = (h ^ b.to_u64()) * 0x100000001b3u64
+    }
+    for b in meta {
+        h = (h ^ b.to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+// ============================================================================
+// X.25 CRC-16 with CRC_EXTRA
+// ============================================================================
+
+pub fn crc16_accumulate(b: u8, crc: u16) -> u16 {
+    let tmp = b ^ (crc & 0xFFu16).to_u8()
+    tmp = tmp ^ (tmp << 4u8)
+    let tu = tmp.to_u16()
+    ((crc >> 8u16) ^ (tu << 8u16) ^ (tu << 3u16) ^ (tu >> 4u16))
+}
+
+pub fn crc16_x25(bytes: [u8], crc_extra: Option<u8>) -> u16 {
+    let crc: u16 = 0xFFFFu16
+    for b in bytes {
+        crc = crc16_accumulate(b, crc)
+    }
+    if crc_extra is .Some(extra) {
+        crc = crc16_accumulate(extra, crc)
+    }
+    crc
+}
+
+pub fn crc_extra_for_msg(msg_id: u32) -> Option<u8> {
+    match msg_id {
+        0u32 => .Some(CRC_EXTRA_HEARTBEAT)
+        1u32 => .Some(CRC_EXTRA_SYS_STATUS)
+        33u32 => .Some(CRC_EXTRA_GLOBAL_POSITION_INT)
+        73u32 => .Some(CRC_EXTRA_MISSION_ITEM_INT)
+        _ => .None
+    }
+}
+
+priv fn expected_payload_len(msg_id: u32) -> u64 {
+    match msg_id {
+        0u32 => 9u64
+        1u32 => 31u64
+        33u32 => 28u64
+        73u32 => 37u64
+        _ => 0u64
+    }
+}
+
+// ============================================================================
+// Little-Endian Binary Helpers
+// ============================================================================
+
+priv fn rd_u16_le(b: [u8], off: u64) -> u16 {
+    b[off].to_u16() | (b[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn rd_i16_le(b: [u8], off: u64) -> i16 {
+    rd_u16_le(b, off).to_i16()
+}
+
+priv fn rd_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8u32)
+        | (b[off + 2u64].to_u32() << 16u32)
+        | (b[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn rd_i32_le(b: [u8], off: u64) -> i32 {
+    rd_u32_le(b, off).to_i32()
+}
+
+priv fn rd_f32_le(b: [u8], off: u64) -> f32 {
+    std.f32.from_bits(rd_u32_le(b, off))
+}
+
+priv fn padded_payload(wire: [u8], msg_id: u32) -> Vec<u8> {
+    let want = expected_payload_len(msg_id)
+    let out = wire.to_vec()
+    if want > out.len() {
+        out.resize_u8(want, 0u8)
+    }
+    out
+}
+
+priv fn trim_v2_zeros(raw: [u8]) -> Vec<u8> {
+    let end = raw.len()
+    while end > 1u64 && raw[end - 1u64] == 0u8 {
+        end -= 1u64
+    }
+    raw[0u64..end].to_vec()
+}
+
+priv fn decode_payload(msg_id: u32, wire: [u8]) -> MavPayload {
+    let p = padded_payload(wire, msg_id)
+    let pv = p.view_of()
+    match msg_id {
+        0u32 => {
+            .Heartbeat {
+                msg: HeartbeatMsg {
+                    custom_mode: rd_u32_le(pv, 0u64),
+                    mav_type: pv[4u64],
+                    autopilot: pv[5u64],
+                    base_mode: pv[6u64],
+                    system_status: pv[7u64],
+                    mavlink_version: pv[8u64],
+                },
+            }
+        }
+        1u32 => {
+            .SysStatus {
+                msg: SysStatusMsg {
+                    voltage_battery_mv: rd_u16_le(pv, 14u64),
+                    current_battery_ca: rd_i16_le(pv, 16u64),
+                    drop_rate_comm: rd_u16_le(pv, 18u64),
+                    errors_comm: rd_u16_le(pv, 20u64),
+                    battery_remaining: pv[30u64].to_i8(),
+                },
+            }
+        }
+        33u32 => {
+            .GlobalPositionInt {
+                msg: GlobalPositionIntMsg {
+                    time_boot_ms: rd_u32_le(pv, 0u64),
+                    lat_e7: rd_i32_le(pv, 4u64),
+                    lon_e7: rd_i32_le(pv, 8u64),
+                    alt_mm: rd_i32_le(pv, 12u64),
+                    relative_alt_mm: rd_i32_le(pv, 16u64),
+                    vx_cms: rd_i16_le(pv, 20u64),
+                    vy_cms: rd_i16_le(pv, 22u64),
+                    vz_cms: rd_i16_le(pv, 24u64),
+                    hdg_cdeg: rd_u16_le(pv, 26u64),
+                },
+            }
+        }
+        73u32 => {
+            .MissionItemInt {
+                msg: MissionItemIntMsg {
+                    x_e7: rd_i32_le(pv, 16u64),
+                    y_e7: rd_i32_le(pv, 20u64),
+                    z_m: rd_f32_le(pv, 24u64),
+                    seq: rd_u16_le(pv, 28u64),
+                    command: rd_u16_le(pv, 30u64),
+                    target_system: pv[32u64],
+                    target_component: pv[33u64],
+                    frame: pv[34u64],
+                    current: pv[35u64],
+                    autocontinue: pv[36u64],
+                },
+            }
+        }
+        _ => .Raw { bytes: wire.to_vec() }
+    }
+}
+
+/// Encode a MAVLink v1 frame (0xFE) with X.25 CRC-16 + CRC_EXTRA.
+pub fn encode_v1(seq: u8, sysid: u8, compid: u8, msg_id: u32, payload: [u8]) -> Vec<u8> fails { MavError } {
+    if msg_id > 255u32 {
+        fail .InvalidField { detail: "MAVLink v1 msg_id must be <= 255" }
+    }
+    if payload.len() > 255u64 {
+        fail .InvalidField { detail: "MAVLink v1 payload must be <= 255 bytes" }
+    }
+    let b = std.bytes.Bytes.with_capacity(payload.len() + 8u64)
+    b.push_byte(MAVLINK_V1_STX)
+    b.push_byte(payload.len().to_u8())
+    b.push_byte(seq)
+    b.push_byte(sysid)
+    b.push_byte(compid)
+    b.push_byte(msg_id.to_u8())
+    b.push_bytes(payload)
+    let crc = crc16_x25(b.view_of()[1u64..b.len()], crc_extra_for_msg(msg_id))
+    b.push_u16_le(crc)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Encode a MAVLink v2 frame (0xFD) with trailing-zero truncation, flags, and optional SignCap trailer.
+pub fn encode_v2(
+    seq: u8,
+    sysid: u8,
+    compid: u8,
+    msg_id: u32,
+    compat_flags: u8,
+    incompat_flags: u8,
+    payload: [u8],
+    link_id: u8,
+    timestamp_10us: u64,
+) -> Vec<u8> needs { SignCap } fails { MavError } {
+    if msg_id > 0xFFFFFFu32 {
+        fail .InvalidField { detail: "MAVLink v2 msg_id must fit in 24 bits" }
+    }
+    let trimmed = trim_v2_zeros(payload)
+    if trimmed.len() > 255u64 {
+        fail .InvalidField { detail: "MAVLink v2 payload must be <= 255 bytes" }
+    }
+    let b = std.bytes.Bytes.with_capacity(trimmed.len() + 25u64)
+    b.push_byte(MAVLINK_V2_STX)
+    b.push_byte(trimmed.len().to_u8())
+    b.push_byte(incompat_flags)
+    b.push_byte(compat_flags)
+    b.push_byte(seq)
+    b.push_byte(sysid)
+    b.push_byte(compid)
+    b.push_u24_le(msg_id)
+    b.push_bytes(trimmed.view_of())
+    let crc = crc16_x25(b.view_of()[1u64..b.len()], crc_extra_for_msg(msg_id))
+    b.push_u16_le(crc)
+    if (incompat_flags & MAVLINK_IFLAG_SIGNED) != 0u8 {
+        let sig = SignCap.compute_tag(b.view_of(), link_id, timestamp_10us)
+        if sig.len() != 13u64 {
+            fail .InvalidField { detail: "MAVLINK_IFLAG_SIGNED requires SignCap returning exactly 13 bytes" }
+        }
+        b.push_bytes(sig.view_of())
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Transmit a pre-encoded frame through the active `LinkCap` effect.
+pub fn transmit_frame(frame: [u8]) needs { LinkCap } {
+    LinkCap.send_frame(frame)
+}
+
+/// Decode and CRC-verify a MAVLink v1 or v2 binary frame.
+pub fn decode_packet(frame: [u8]) -> MavPacket fails { MavError } {
+    if frame.len() < 8u64 {
+        fail .Truncated { detail: "frame shorter than minimum 8 bytes" }
+    }
+    let magic = frame[0u64]
+    if magic == MAVLINK_V1_STX {
+        let plen = frame[1u64].to_u64()
+        let need = 6u64 + plen + 2u64
+        if frame.len() < need {
+            fail .Truncated { detail: "v1 frame shorter than header + payload + CRC" }
+        }
+        let seq = frame[2u64]
+        let sysid = frame[3u64]
+        let compid = frame[4u64]
+        let msg_id = frame[5u64].to_u32()
+        let payload_wire = frame[6u64..6u64 + plen]
+        let got_crc = rd_u16_le(frame, 6u64 + plen)
+        let want_crc = crc16_x25(frame[1u64..6u64 + plen], crc_extra_for_msg(msg_id))
+        if got_crc != want_crc {
+            fail .BadCrc { expected: want_crc, got: got_crc }
+        }
+        MavPacket {
+            version: .V1,
+            incompat_flags: 0u8,
+            compat_flags: 0u8,
+            seq: seq,
+            sysid: sysid,
+            compid: compid,
+            msg_id: msg_id,
+            payload_len_wire: frame[1u64],
+            payload: decode_payload(msg_id, payload_wire),
+            crc: got_crc,
+            signed: false,
+        }
+    } else if magic == MAVLINK_V2_STX {
+        if frame.len() < 12u64 {
+            fail .Truncated { detail: "v2 frame shorter than minimum 12 bytes" }
+        }
+        let plen = frame[1u64].to_u64()
+        let incompat = frame[2u64]
+        let compat = frame[3u64]
+        let seq = frame[4u64]
+        let sysid = frame[5u64]
+        let compid = frame[6u64]
+        let msg_id = frame[7u64].to_u32()
+            | (frame[8u64].to_u32() << 8u32)
+            | (frame[9u64].to_u32() << 16u32)
+        let is_signed = (incompat & MAVLINK_IFLAG_SIGNED) != 0u8
+        let sig_len: u64 = if is_signed { 13u64 } else { 0u64 }
+        let need = 10u64 + plen + 2u64 + sig_len
+        if frame.len() < need {
+            fail .Truncated { detail: "v2 frame shorter than header + payload + CRC (+ signature)" }
+        }
+        let payload_wire = frame[10u64..10u64 + plen]
+        let got_crc = rd_u16_le(frame, 10u64 + plen)
+        let want_crc = crc16_x25(frame[1u64..10u64 + plen], crc_extra_for_msg(msg_id))
+        if got_crc != want_crc {
+            fail .BadCrc { expected: want_crc, got: got_crc }
+        }
+        MavPacket {
+            version: .V2,
+            incompat_flags: incompat,
+            compat_flags: compat,
+            seq: seq,
+            sysid: sysid,
+            compid: compid,
+            msg_id: msg_id,
+            payload_len_wire: frame[1u64],
+            payload: decode_payload(msg_id, payload_wire),
+            crc: got_crc,
+            signed: is_signed,
+        }
+    } else {
+        fail .BadMagic { got: magic }
+    }
+}
+
+/// Decode, CRC-verify, and verify MAVLink v2 signature trailers via the active `SignCap` effect.
+pub fn decode_packet_verified(frame: [u8]) -> MavPacket needs { SignCap } fails { MavError } {
+    let pkt = decode_packet(frame)?
+    if pkt.version == .V2 && pkt.signed {
+        let body_end = 10u64 + pkt.payload_len_wire.to_u64() + 2u64
+        let sig = frame[body_end..body_end + 13u64]
+        if !SignCap.verify_tag(frame[0u64..body_end], sig) {
+            fail .BadSignature { detail: "MAVLink v2 signature trailer failed SignCap verification" }
+        }
+    }
+    pkt
+}
+
+pub fn encode_global_position_payload(msg: GlobalPositionIntMsg) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(28u64)
+    b.push_u32_le(msg.time_boot_ms)
+    b.push_u32_le(msg.lat_e7.to_u32())
+    b.push_u32_le(msg.lon_e7.to_u32())
+    b.push_u32_le(msg.alt_mm.to_u32())
+    b.push_u32_le(msg.relative_alt_mm.to_u32())
+    b.push_u16_le(msg.vx_cms.to_u16())
+    b.push_u16_le(msg.vy_cms.to_u16())
+    b.push_u16_le(msg.vz_cms.to_u16())
+    b.push_u16_le(msg.hdg_cdeg)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn encode_heartbeat_payload(msg: HeartbeatMsg) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(9u64)
+    b.push_u32_le(msg.custom_mode)
+    b.push_byte(msg.mav_type)
+    b.push_byte(msg.autopilot)
+    b.push_byte(msg.base_mode)
+    b.push_byte(msg.system_status)
+    b.push_byte(msg.mavlink_version)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn encode_sys_status_payload(msg: SysStatusMsg) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(31u64)
+    for _ in 0u64..14u64 {
+        b.push_byte(0u8)
+    }
+    b.push_u16_le(msg.voltage_battery_mv)
+    b.push_u16_le(msg.current_battery_ca.to_u16())
+    b.push_u16_le(msg.drop_rate_comm)
+    b.push_u16_le(msg.errors_comm)
+    for _ in 0u64..8u64 {
+        b.push_byte(0u8)
+    }
+    b.push_byte(msg.battery_remaining.to_u8())
+    std.bytes.Bytes.into_vec(move b)
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn push_f64(mut out: std.bytes.Bytes, x: f64, decimals: u8) {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, decimals)
+    out.push_str(s)
+}
+
+priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+priv fn parse_point(cur: std.json.Cursor) -> GeoPoint fails { std.json.Bad } {
+    GeoPoint {
+        lat_deg: cur.f64_or("lat", 0.0)?,
+        lon_deg: cur.f64_or("lon", 0.0)?,
+    }
+}
+
+/// Verify a MAVLink frame (optional `frame_hex`) and/or geofence + RTL mission envelope.
+pub fn verify_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let lat = c.f64_or("lat", 41.2580) catch { std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return } }
+    let lon = c.f64_or("lon", -95.9400) catch { std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return } }
+    let alt_m = c.f64_or("alt_m", 65.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return } }
+    if !std.f64.is_finite(lat) || lat < -90.0 || lat > 90.0 {
+        write_err(mut out, "latitude must be finite in [-90, 90] degrees")
+        return
+    }
+    if !std.f64.is_finite(lon) || lon < -180.0 || lon > 180.0 {
+        write_err(mut out, "longitude must be finite in [-180, 180] degrees")
+        return
+    }
+    if !std.f64.is_finite(alt_m) || alt_m < -500.0 || alt_m > 100000.0 {
+        write_err(mut out, "altitude must be finite in [-500, 100000] meters")
+        return
+    }
+    let battery_pct = c.f64_or("battery_pct", 55.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return } }
+    let min_alt = c.f64_or("min_alt_m", 0.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return } }
+    let max_alt = c.f64_or("max_alt_m", 120.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return } }
+    let reserve_pct = c.f64_or("reserve_pct", 20.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return } }
+    let max_range_m = c.f64_or("max_range_m", 4000.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return } }
+
+    let home = GeoPoint { lat_deg: 41.2565, lon_deg: -95.9345 }
+    try {
+        if c.opt_field("home")? is .Some(hc) {
+            home = parse_point(hc)?
+        }
+    } catch {
+        std.json.Bad { .. } => {
+            write_err(mut out, "invalid 'home' point")
+            return
+        }
+    }
+
+    let inc: Vec<GeoPoint> = []
+    try {
+        if c.opt_field("inclusion")? is .Some(arr) {
+            let ac = arr
+            while ac.next_elem()? is .Some(p) {
+                inc.push(parse_point(p)?)
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => {
+            write_err(mut out, "invalid 'inclusion' polygon")
+            return
+        }
+    }
+    if inc.len() < 3u64 {
+        inc.clear()
+        inc.push(GeoPoint { lat_deg: 41.2500, lon_deg: -95.9500 })
+        inc.push(GeoPoint { lat_deg: 41.2500, lon_deg: -95.9250 })
+        inc.push(GeoPoint { lat_deg: 41.2680, lon_deg: -95.9250 })
+        inc.push(GeoPoint { lat_deg: 41.2680, lon_deg: -95.9500 })
+    }
+
+    let excs: Vec<Vec<GeoPoint>> = []
+    try {
+        if c.opt_field("exclusions")? is .Some(arr) {
+            let ac = arr
+            while ac.next_elem()? is .Some(poly_cur) {
+                let poly: Vec<GeoPoint> = []
+                let pc = poly_cur
+                while pc.next_elem()? is .Some(pt) {
+                    poly.push(parse_point(pt)?)
+                }
+                if poly.len() >= 3u64 {
+                    excs.push(poly)
+                }
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => {
+            write_err(mut out, "invalid 'exclusions' polygons")
+            return
+        }
+    }
+
+    // Optional MAVLink frame hex decode (or synthesize a canonical v2 GLOBAL_POSITION_INT frame)
+    let frame_hex_opt: Option<str> = c.opt_str("frame_hex") catch { std.json.Bad { .. } => .None }
+    let frame_bytes: Vec<u8> = if frame_hex_opt is .Some(hx) {
+        std.enc.hex_decode_vec(hx.trim()) catch {
+            std.Malformed { .. } => {
+                write_err(mut out, "frame_hex is not valid hexadecimal")
+                return
+            }
+        }
+    } else {
+        let pos_msg = GlobalPositionIntMsg {
+            time_boot_ms: 12500u32,
+            lat_e7: (lat * 10000000.0).to_i32(),
+            lon_e7: (lon * 10000000.0).to_i32(),
+            alt_mm: (alt_m * 1000.0).to_i32(),
+            relative_alt_mm: (alt_m * 1000.0).to_i32(),
+            vx_cms: 350i16,
+            vy_cms: 0i16,
+            vz_cms: 0i16,
+            hdg_cdeg: 9000u16,
+        }
+        let pl = encode_global_position_payload(pos_msg)
+        provide { UnsignedSignCap } {
+            encode_v2(1u8, 1u8, 1u8, MSG_GLOBAL_POSITION_INT, 0u8, 0u8, pl.view_of(), 0u8, 0u64) catch {
+                MavError.Truncated { .. } => []
+                MavError.BadMagic { .. } => []
+                MavError.BadCrc { .. } => []
+                MavError.BadSignature { .. } => []
+                MavError.UnsupportedMessage { .. } => []
+                MavError.InvalidField { .. } => []
+            }
+        }
+    }
+
+    let pkt = decode_packet(frame_bytes.view_of()) catch {
+        MavError.Truncated { detail } => { write_err(mut out, detail); return }
+        MavError.BadMagic { got } => { write_err(mut out, "bad MAVLink magic byte: $got"); return }
+        MavError.BadCrc { expected, got } => { write_err(mut out, "CRC mismatch: expected $expected got $got"); return }
+        MavError.BadSignature { detail } => { write_err(mut out, detail); return }
+        MavError.UnsupportedMessage { msg_id } => { write_err(mut out, "unsupported msg_id $msg_id"); return }
+        MavError.InvalidField { detail } => { write_err(mut out, detail); return }
+    }
+
+    let check_lat = lat
+    let check_lon = lon
+    let check_alt = alt_m
+    if pkt.payload is .GlobalPositionInt { msg } {
+        check_lat = msg.lat_e7.to_f64() / 10000000.0
+        check_lon = msg.lon_e7.to_f64() / 10000000.0
+        check_alt = msg.relative_alt_mm.to_f64() / 1000.0
+    }
+
+    let spec = GeofenceSpec {
+        inclusion: inc,
+        exclusions: excs,
+        min_alt_m: min_alt,
+        max_alt_m: max_alt,
+        home: home,
+        cruise_speed_mps: 12.0,
+        reserve_pct: reserve_pct,
+        max_range_m: max_range_m,
+    }
+    let verdict = verify_geofence_and_rtl(GeoPoint { lat_deg: check_lat, lon_deg: check_lon }, check_alt, battery_pct, spec)
+    let ver_str = match pkt.version {
+        .V1 => "v1"
+        .V2 => "v2"
+    }
+    let frame_hex_out = std.enc.hex_str(frame_bytes.view_of())
+    out.push_str("{\"ok\":true,\"version\":")
+    std.json.push_str(mut out, ver_str)
+    out.push_str(",\"msg_id\":")
+    out.push_u64(pkt.msg_id.to_u64())
+    out.push_str(",\"seq\":")
+    out.push_u64(pkt.seq.to_u64())
+    out.push_str(",\"sysid\":")
+    out.push_u64(pkt.sysid.to_u64())
+    out.push_str(",\"compid\":")
+    out.push_u64(pkt.compid.to_u64())
+    out.push_str(",\"wire_payload_len\":")
+    out.push_u64(pkt.payload_len_wire.to_u64())
+    out.push_str(",\"crc\":")
+    out.push_u64(pkt.crc.to_u64())
+    out.push_str(",\"signed\":")
+    out.push_str(if pkt.signed { "true" } else { "false" })
+    out.push_str(",\"frame_hex\":")
+    std.json.push_str(mut out, frame_hex_out)
+    out.push_str(",\"position\":{\"lat\":")
+    push_f64(mut out, check_lat, 6u8)
+    out.push_str(",\"lon\":")
+    push_json_val(mut out, check_lon, 6u8)
+    out.push_str(",\"alt_m\":")
+    push_f64(mut out, check_alt, 2u8)
+    out.push_str("},\"geofence\":{\"safe\":")
+    out.push_str(if verdict.safe { "true" } else { "false" })
+    out.push_str(",\"inside_inclusion\":")
+    out.push_str(if verdict.inside_inclusion { "true" } else { "false" })
+    out.push_str(",\"inside_exclusion\":")
+    out.push_str(if verdict.inside_exclusion { "true" } else { "false" })
+    out.push_str(",\"altitude_ok\":")
+    out.push_str(if verdict.altitude_ok { "true" } else { "false" })
+    out.push_str(",\"battery_ok\":")
+    out.push_str(if verdict.battery_ok { "true" } else { "false" })
+    out.push_str(",\"distance_to_home_m\":")
+    push_f64(mut out, verdict.distance_to_home_m, 1u8)
+    out.push_str(",\"required_rtl_pct\":")
+    push_f64(mut out, verdict.required_rtl_pct, 1u8)
+    out.push_str(",\"reason\":")
+    std.json.push_str(mut out, verdict.reason)
+    out.push_str("}}")
+}
+
+priv fn push_json_val(mut out: std.bytes.Bytes, x: f64, decimals: u8) {
+    push_f64(mut out, x, decimals)
+}
+
+pub fn verify_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    verify_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

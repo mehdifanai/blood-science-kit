@@ -1,0 +1,60 @@
+namespace blood_science_kit_wasm
+
+priv fn flush_out(out_buf: std.bytes.Bytes, mut out: [u8]) -> i32 {
+    let n = out_buf.len()
+    if n > out.len() {
+        return -(n.to_i32())
+    }
+    if n > 0u64 {
+        let _ = std.slice.copy_bytes(mut out, out_buf.view_of())
+    }
+    n.to_i32()
+}
+
+/// Zero-import WASM C-ABI entrypoint: cheminformatics analysis + 2D SVG diagram.
+@export("mol_analyze")
+pub fn mol_analyze(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(2048u64)
+    blood_mol.analyze_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: HGVS 20.05 parsing, SPDI normalization, and educational CPIC lookup.
+@export("hgvs_normalize")
+pub fn hgvs_normalize(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(512u64)
+    blood_hgvs.normalize_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: SAS Transport XPT v5/v8, IBM-370 float, SDTM, and Define-XML 2.1 checks.
+@export("cdisc_inspect")
+pub fn cdisc_inspect(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(1024u64)
+    blood_cdisc.inspect_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: CSL 1.0.2 citation formatting + ORCID/DOI/ISSN/ISBN checksum checks.
+@export("csl_format")
+pub fn csl_format(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(1024u64)
+    blood_csl.format_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: MAVLink v1/v2 framing, CRC-16, geofence ray-casting, and RTL checks.
+@export("mavlink_verify")
+pub fn mavlink_verify(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(512u64)
+    blood_mavlink.verify_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: unit-safe clinical types and educational calculators.
+@export("medunits_eval")
+pub fn medunits_eval(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(512u64)
+    blood_medunits.eval_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}

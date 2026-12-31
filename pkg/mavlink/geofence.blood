@@ -1,0 +1,119 @@
+namespace blood_mavlink
+
+@derive(Copy, Show)
+pub struct GeoPoint {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+}
+
+@derive(Show)
+pub struct GeofenceSpec {
+    pub inclusion: Vec<GeoPoint>,
+    pub exclusions: Vec<Vec<GeoPoint>>,
+    pub min_alt_m: f64,
+    pub max_alt_m: f64,
+    pub home: GeoPoint,
+    pub cruise_speed_mps: f64,
+    pub reserve_pct: f64,
+    pub max_range_m: f64,
+}
+
+@derive(Show, Eq)
+pub struct GeofenceVerdict {
+    pub inside_inclusion: bool,
+    pub inside_exclusion: bool,
+    pub altitude_ok: bool,
+    pub battery_ok: bool,
+    pub safe: bool,
+    pub distance_to_home_m: f64,
+    pub required_rtl_pct: f64,
+    pub reason: str,
+}
+
+/// Ray-casting 2D point-in-polygon check (lon = x, lat = y).
+/// Returns false for polygons with fewer than 3 vertices.
+pub fn point_in_polygon(pt: GeoPoint, poly: [GeoPoint]) -> bool {
+    let n = poly.len()
+    if n < 3u64 {
+        return false
+    }
+    let inside = false
+    let j = n - 1u64
+    for i in 0u64..n {
+        let xi = poly[i].lon_deg
+        let yi = poly[i].lat_deg
+        let xj = poly[j].lon_deg
+        let yj = poly[j].lat_deg
+        let crosses_y = (yi > pt.lat_deg) != (yj > pt.lat_deg)
+        if crosses_y {
+            let denom = yj - yi
+            if std.f64.abs(denom) > 1e-15 {
+                let x_hit = xi + (pt.lat_deg - yi) * (xj - xi) / denom
+                if pt.lon_deg < x_hit {
+                    inside = !inside
+                }
+            }
+        }
+        j = i
+    }
+    inside
+}
+
+/// Great-circle Haversine distance in meters between two WGS-84 coordinates.
+pub fn haversine_m(a: GeoPoint, b: GeoPoint) -> f64 {
+    let rad = std.f64.PI / 180.0
+    let lat1 = a.lat_deg * rad
+    let lat2 = b.lat_deg * rad
+    let dlat = (b.lat_deg - a.lat_deg) * rad
+    let dlon = (b.lon_deg - a.lon_deg) * rad
+    let s1 = std.f64.sin(dlat * 0.5)
+    let s2 = std.f64.sin(dlon * 0.5)
+    let h = s1 * s1 + std.f64.cos(lat1) * std.f64.cos(lat2) * s2 * s2
+    let hc = std.f64.clamp(h, 0.0, 1.0)
+    let c = 2.0 * std.f64.atan2(std.f64.sqrt(hc), std.f64.sqrt(1.0 - hc))
+    6371000.0 * c
+}
+
+/// Verify inclusion/exclusion polygon geofence, altitude envelope, and RTL battery reserve.
+pub fn verify_geofence_and_rtl(
+    pos: GeoPoint,
+    alt_m: f64,
+    battery_remaining_pct: f64,
+    spec: GeofenceSpec,
+) -> GeofenceVerdict {
+    let inside_inc = point_in_polygon(pos, spec.inclusion.view_of())
+    let inside_exc = false
+    for exc in spec.exclusions {
+        if point_in_polygon(pos, exc.view_of()) {
+            inside_exc = true
+        }
+    }
+    let alt_ok = std.f64.is_finite(alt_m) && alt_m >= spec.min_alt_m && alt_m <= spec.max_alt_m
+    let dist_m = haversine_m(pos, spec.home)
+    let climb_penalty_m = if alt_m > 0.0 { alt_m * 3.0 } else { 0.0 }
+    let eff_range = if spec.max_range_m > 1.0 { spec.max_range_m } else { 5000.0 }
+    let required_pct = spec.reserve_pct + ((dist_m + climb_penalty_m) / eff_range) * 100.0
+    let bat_ok = std.f64.is_finite(battery_remaining_pct) && battery_remaining_pct >= required_pct
+    let safe = inside_inc && !inside_exc && alt_ok && bat_ok
+    let reason = if !inside_inc {
+        "outside inclusion geofence"
+    } else if inside_exc {
+        "inside exclusion geofence"
+    } else if !alt_ok {
+        "altitude outside [min_alt_m, max_alt_m]"
+    } else if !bat_ok {
+        "battery below RTL reserve requirement"
+    } else {
+        "ok"
+    }
+    GeofenceVerdict {
+        inside_inclusion: inside_inc,
+        inside_exclusion: inside_exc,
+        altitude_ok: alt_ok,
+        battery_ok: bat_ok,
+        safe: safe,
+        distance_to_home_m: dist_m,
+        required_rtl_pct: required_pct,
+        reason: reason,
+    }
+}

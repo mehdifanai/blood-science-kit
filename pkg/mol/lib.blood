@@ -1,0 +1,1307 @@
+namespace blood_mol
+
+pub const VERSION: str = "0.1.0"
+
+@derive(Show, Eq)
+pub enum MolError {
+    SyntaxError { detail: str },
+    InvalidValence { detail: str },
+}
+
+@derive(Copy, Show, Eq)
+pub enum BondOrder {
+    Single,
+    Double,
+    Triple,
+    Aromatic,
+}
+
+@derive(Show)
+pub struct Atom {
+    pub symbol: str,
+    pub atomic_num: u8,
+    pub is_aromatic: bool,
+    pub isotope: u16,
+    pub formal_charge: i8,
+    pub explicit_h: i8, // -1 means unspecified (compute implicit H)
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+@derive(Copy, Show, Eq)
+pub struct Bond {
+    pub a: u64,
+    pub b: u64,
+    pub order: BondOrder,
+    pub is_aromatic: bool,
+}
+
+@derive(Show)
+pub struct Molecule {
+    pub name: str,
+    pub atoms: Vec<Atom>,
+    pub bonds: Vec<Bond>,
+}
+
+@derive(Show)
+pub struct MolDescriptors {
+    pub formula: str,
+    pub exact_mass: f64,
+    pub mol_weight: f64,
+    pub heavy_atoms: u64,
+    pub hbd: u64,
+    pub hba: u64,
+    pub tpsa: f64,
+    pub rotatable_bonds: u64,
+    pub clogp_est: f64,
+    pub ring_count: u64,
+    pub lipinski_violations: u64,
+}
+
+pub fn atomic_number(sym: str) -> u8 {
+    match sym {
+        "H" => 1u8
+        "Li" => 3u8
+        "B" => 5u8
+        "C" => 6u8
+        "N" => 7u8
+        "O" => 8u8
+        "F" => 9u8
+        "Na" => 11u8
+        "Mg" => 12u8
+        "Al" => 13u8
+        "Si" => 14u8
+        "P" => 15u8
+        "S" => 16u8
+        "Cl" => 17u8
+        "K" => 19u8
+        "Ca" => 20u8
+        "Mn" => 25u8
+        "Fe" => 26u8
+        "Co" => 27u8
+        "Cu" => 29u8
+        "Zn" => 30u8
+        "As" => 33u8
+        "Se" => 34u8
+        "Br" => 35u8
+        "I" => 53u8
+        _ => 0u8
+    }
+}
+
+pub fn monoisotopic_mass(sym: str, isotope: u16) -> f64 {
+    if isotope > 0u16 {
+        if sym == "C" && isotope == 13u16 { return 13.003354835 }
+        if sym == "N" && isotope == 15u16 { return 15.000108899 }
+        if sym == "O" && isotope == 18u16 { return 17.999159613 }
+        if sym == "H" && isotope == 2u16 { return 2.014101778 }
+        return isotope.to_f64()
+    }
+    match sym {
+        "H" => 1.007825032
+        "Li" => 7.016003437
+        "B" => 11.00930536
+        "C" => 12.0
+        "N" => 14.003074005
+        "O" => 15.994914620
+        "F" => 18.998403163
+        "Na" => 22.98976928
+        "Mg" => 23.9850417
+        "Al" => 26.98153853
+        "Si" => 27.976926535
+        "P" => 30.973761998
+        "S" => 31.972071174
+        "Cl" => 34.968852682
+        "K" => 38.963706486
+        "Ca" => 39.96259098
+        "Mn" => 54.93804391
+        "Fe" => 55.9349375
+        "Co" => 58.93319429
+        "Cu" => 62.92959772
+        "Zn" => 63.9291422
+        "As" => 74.92159457
+        "Se" => 79.9165218
+        "Br" => 78.9183376
+        "I" => 126.9044719
+        _ => 0.0
+    }
+}
+
+pub fn average_mass(sym: str, isotope: u16) -> f64 {
+    if isotope > 0u16 {
+        return monoisotopic_mass(sym, isotope)
+    }
+    match sym {
+        "H" => 1.00794
+        "Li" => 6.941
+        "B" => 10.811
+        "C" => 12.011
+        "N" => 14.007
+        "O" => 15.999
+        "F" => 18.998
+        "Na" => 22.990
+        "Mg" => 24.305
+        "Al" => 26.982
+        "Si" => 28.085
+        "P" => 30.974
+        "S" => 32.065
+        "Cl" => 35.453
+        "K" => 39.098
+        "Ca" => 40.078
+        "Mn" => 54.938
+        "Fe" => 55.845
+        "Co" => 58.933
+        "Cu" => 63.546
+        "Zn" => 65.38
+        "As" => 74.922
+        "Se" => 78.971
+        "Br" => 79.904
+        "I" => 126.904
+        _ => 0.0
+    }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+priv fn is_upper(b: u8) -> bool { b >= 65u8 && b <= 90u8 }
+priv fn is_lower(b: u8) -> bool { b >= 97u8 && b <= 122u8 }
+
+priv fn add_bond_order(ord: BondOrder) -> f64 {
+    match ord {
+        .Single => 1.0
+        .Double => 2.0
+        .Triple => 3.0
+        .Aromatic => 1.5
+    }
+}
+
+priv fn make_atom(sym: str, arom: bool, iso: u16, chg: i8, exp_h: i8) -> Atom {
+    Atom {
+        atomic_num: atomic_number(sym),
+        symbol: sym.clone(),
+        is_aromatic: arom,
+        isotope: iso,
+        formal_charge: chg,
+        explicit_h: exp_h,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    }
+}
+
+/// Parse an OpenSMILES string (organic subset, brackets, isotopes, formal charges,
+/// branches, single/multi-digit ring closures, bond symbols, aromatic atoms, `.` fragments).
+pub fn parse_smiles(raw: str) -> Molecule fails { MolError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail .SyntaxError { detail: "empty SMILES string" }
+    }
+    let atoms: Vec<Atom> = []
+    let bonds: Vec<Bond> = []
+    let branch_stack: Vec<i64> = []
+    // Ring closures 0..99: -1 = open/unused, else atom index + pending bond order
+    let ring_atom: Vec<i64> = Vec.filled(100u64, -1i64)
+    let ring_bond: Vec<Option<BondOrder>> = Vec.filled(100u64, .None)
+
+    let prev: i64 = -1i64
+    let pending_bond: Option<BondOrder> = .None
+    let n = s.len()
+    let i: u64 = 0u64
+
+    while i < n {
+        let b = s.byte(i)
+        if b == 40u8 { // '('
+            if prev < 0i64 {
+                fail .SyntaxError { detail: "unexpected '(' branch before atom in SMILES" }
+            }
+            branch_stack.push(prev)
+            i += 1u64
+        } else if b == 41u8 { // ')'
+            let popped = branch_stack.pop() catch {
+                NotFound {} => fail .SyntaxError { detail: "unmatched ')' in SMILES" }
+            }
+            prev = popped
+            pending_bond = .None
+            i += 1u64
+        } else if b == 46u8 { // '.' disconnected component
+            prev = -1i64
+            pending_bond = .None
+            i += 1u64
+        } else if b == 45u8 { // '-'
+            pending_bond = .Some(.Single)
+            i += 1u64
+        } else if b == 61u8 { // '='
+            pending_bond = .Some(.Double)
+            i += 1u64
+        } else if b == 35u8 { // '#'
+            pending_bond = .Some(.Triple)
+            i += 1u64
+        } else if b == 58u8 { // ':'
+            pending_bond = .Some(.Aromatic)
+            i += 1u64
+        } else if b == 47u8 || b == 92u8 { // '/' or '\'
+            pending_bond = .Some(.Single)
+            i += 1u64
+        } else if is_digit(b) || b == 37u8 { // ring closure digit or %NN
+            let rnum: u64 = 0u64
+            if b == 37u8 {
+                if i + 2u64 >= n || !is_digit(s.byte(i + 1u64)) || !is_digit(s.byte(i + 2u64)) {
+                    fail .SyntaxError { detail: "malformed %NN ring closure" }
+                }
+                rnum = (s.byte(i + 1u64) - 48u8).to_u64() * 10u64 + (s.byte(i + 2u64) - 48u8).to_u64()
+                i += 3u64
+            } else {
+                rnum = (b - 48u8).to_u64()
+                i += 1u64
+            }
+            if prev < 0i64 {
+                fail .SyntaxError { detail: "ring closure before atom" }
+            }
+            if ring_atom[rnum] < 0i64 {
+                ring_atom[rnum] = prev
+                ring_bond[rnum] = pending_bond
+                pending_bond = .None
+            } else {
+                let a_idx = ring_atom[rnum].to_u64()
+                let b_idx = prev.to_u64()
+                if a_idx == b_idx {
+                    fail .SyntaxError { detail: "self-loop ring closure $rnum on single atom" }
+                }
+                if find_bond_between(bonds.view_of(), a_idx, b_idx) is .Some(_) {
+                    fail .SyntaxError { detail: "duplicate bond via ring closure $rnum" }
+                }
+                let ord = if pending_bond is .Some(o) {
+                    o
+                } else if ring_bond[rnum] is .Some(o) {
+                    o
+                } else if atoms[a_idx].is_aromatic && atoms[b_idx].is_aromatic {
+                    BondOrder.Aromatic
+                } else {
+                    BondOrder.Single
+                }
+                let is_ar = ord == .Aromatic
+                bonds.push(Bond { a: a_idx, b: b_idx, order: ord, is_aromatic: is_ar })
+                ring_atom[rnum] = -1i64
+                ring_bond[rnum] = .None
+                pending_bond = .None
+            }
+        } else if b == 91u8 { // '[' bracket atom
+            i += 1u64
+            let iso: u16 = 0u16
+            let iso_start = i
+            while i < n && is_digit(s.byte(i)) { i += 1u64 }
+            if i > iso_start {
+                let iso_u64 = std.num.parse_u64(s[iso_start..i]) catch {
+                    std.Malformed { .. } => fail .SyntaxError { detail: "bad isotope number" }
+                    std.Overflow { .. } => fail .SyntaxError { detail: "isotope overflow" }
+                }
+                if iso_u64 > 999u64 {
+                    fail .SyntaxError { detail: "isotope mass number out of range (> 999)" }
+                }
+                iso = iso_u64.to_u16()
+            }
+            if i >= n { fail .SyntaxError { detail: "unterminated '[' atom" } }
+            let eb = s.byte(i)
+            let arom = false
+            let sym = ""
+            if is_lower(eb) {
+                arom = true
+                let up: str = ""
+                let ub = std.text.ascii_upper(eb)
+                if ub < 128u8 {
+                    std.text.push_byte(mut up, ub)
+                }
+                i += 1u64
+                if i < n && is_lower(s.byte(i)) {
+                    let b2 = s.byte(i)
+                    if b2 < 128u8 {
+                        std.text.push_byte(mut up, b2)
+                    }
+                    i += 1u64
+                }
+                sym = up
+            } else if is_upper(eb) {
+                let st = i
+                i += 1u64
+                if i < n && is_lower(s.byte(i)) {
+                    i += 1u64
+                }
+                sym = s[st..i].clone()
+            } else {
+                fail .SyntaxError { detail: "missing element symbol inside brackets" }
+            }
+            // Skip optional chirality '@' or '@@'
+            while i < n && s.byte(i) == 64u8 { i += 1u64 }
+            let exp_h: i8 = 0i8
+            if i < n && s.byte(i) == 72u8 { // 'H'
+                i += 1u64
+                if i < n && is_digit(s.byte(i)) {
+                    exp_h = (s.byte(i) - 48u8).to_i8()
+                    i += 1u64
+                } else {
+                    exp_h = 1i8
+                }
+            }
+            let chg: i8 = 0i8
+            while i < n && (s.byte(i) == 43u8 || s.byte(i) == 45u8) {
+                let sign: i8 = if s.byte(i) == 45u8 { -1i8 } else { 1i8 }
+                i += 1u64
+                if i < n && is_digit(s.byte(i)) {
+                    chg = chg + sign * (s.byte(i) - 48u8).to_i8()
+                    i += 1u64
+                } else {
+                    chg = chg + sign
+                }
+            }
+            // Ignore optional atom class ':N'
+            if i < n && s.byte(i) == 58u8 {
+                i += 1u64
+                while i < n && is_digit(s.byte(i)) { i += 1u64 }
+            }
+            if i >= n || s.byte(i) != 93u8 {
+                fail .SyntaxError { detail: "missing closing ']' in SMILES atom" }
+            }
+            i += 1u64
+            let new_idx = atoms.len()
+            atoms.push(make_atom(sym, arom, iso, chg, exp_h))
+            if prev >= 0i64 {
+                let p_u = prev.to_u64()
+                let ord = if pending_bond is .Some(o) {
+                    o
+                } else if atoms[p_u].is_aromatic && arom {
+                    BondOrder.Aromatic
+                } else {
+                    BondOrder.Single
+                }
+                bonds.push(Bond { a: p_u, b: new_idx, order: ord, is_aromatic: ord == .Aromatic })
+            }
+            prev = new_idx.to_i64()
+            pending_bond = .None
+        } else if is_upper(b) || is_lower(b) {
+            let arom = is_lower(b)
+            let sym = ""
+            if arom {
+                let up: str = ""
+                let ub = std.text.ascii_upper(b)
+                if ub < 128u8 {
+                    std.text.push_byte(mut up, ub)
+                }
+                sym = up
+                i += 1u64
+                if sym != "B" && sym != "C" && sym != "N" && sym != "O" && sym != "P" && sym != "S" {
+                    fail .SyntaxError { detail: "unsupported aromatic organic atom: $sym" }
+                }
+            } else {
+                if b == 67u8 && i + 1u64 < n && s.byte(i + 1u64) == 108u8 {
+                    sym = "Cl"
+                    i += 2u64
+                } else if b == 66u8 && i + 1u64 < n && s.byte(i + 1u64) == 114u8 {
+                    sym = "Br"
+                    i += 2u64
+                } else {
+                    let ch: str = ""
+                    if b < 128u8 {
+                        std.text.push_byte(mut ch, b)
+                    }
+                    sym = ch
+                    i += 1u64
+                }
+            }
+            let new_idx = atoms.len()
+            atoms.push(make_atom(sym, arom, 0u16, 0i8, -1i8))
+            if prev >= 0i64 {
+                let p_u = prev.to_u64()
+                let ord = if pending_bond is .Some(o) {
+                    o
+                } else if atoms[p_u].is_aromatic && arom {
+                    BondOrder.Aromatic
+                } else {
+                    BondOrder.Single
+                }
+                bonds.push(Bond { a: p_u, b: new_idx, order: ord, is_aromatic: ord == .Aromatic })
+            }
+            prev = new_idx.to_i64()
+            pending_bond = .None
+        } else {
+            fail .SyntaxError { detail: "unexpected byte $b in SMILES at index $i" }
+        }
+    }
+    if !branch_stack.is_empty() {
+        fail .SyntaxError { detail: "unclosed '(' branch in SMILES" }
+    }
+    for r in 0u64..100u64 {
+        if ring_atom[r] >= 0i64 {
+            fail .SyntaxError { detail: "unclosed ring closure $r in SMILES" }
+        }
+    }
+    Molecule { name: s, atoms: atoms, bonds: bonds }
+}
+
+priv fn parse_f64_or(s: str, fb: f64) -> f64 {
+    std.num.parse_f64(s.trim()) catch { std.Malformed { .. } => fb }
+}
+
+priv fn parse_u64_or(s: str, fb: u64) -> u64 {
+    std.num.parse_u64(s.trim()) catch {
+        std.Malformed { .. } => fb
+        std.Overflow { .. } => fb
+    }
+}
+
+priv fn split_ws(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) { i += 1u64 }
+        let st = i
+        while i < n && line.byte(i) != 32u8 && line.byte(i) != 9u8 { i += 1u64 }
+        if i > st { out.push(line[st..i].clone()) }
+    }
+    out
+}
+
+/// Parse an MDL Molfile (V2000 or V3000) into a `Molecule` retaining 2D/3D coordinates.
+pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
+    let lines = text.lines()
+    if lines.len() < 4u64 {
+        fail .SyntaxError { detail: "Molfile too short (fewer than 4 lines)" }
+    }
+    let title = lines[0u64].trim()
+    let counts = lines[3u64]
+    if counts.contains("V3000") {
+        let atoms: Vec<Atom> = []
+        let bonds: Vec<Bond> = []
+        let in_atom = false
+        let in_bond = false
+        for raw_l in lines {
+            let l = raw_l.trim()
+            if !l.starts_with("M  V30 ") { continue }
+            let body = l[7u64..l.len()].trim()
+            if body == "BEGIN ATOM" {
+                in_atom = true
+                continue
+            }
+            if body == "END ATOM" {
+                in_atom = false
+                continue
+            }
+            if body == "BEGIN BOND" {
+                in_bond = true
+                continue
+            }
+            if body == "END BOND" {
+                in_bond = false
+                continue
+            }
+            let toks = split_ws(body)
+            if in_atom && toks.len() >= 5u64 {
+                let sym = toks[1u64]
+                let x = parse_f64_or(toks[2u64], 0.0)
+                let y = parse_f64_or(toks[3u64], 0.0)
+                let z = parse_f64_or(toks[4u64], 0.0)
+                let chg: i8 = 0i8
+                for ti in 5u64..toks.len() {
+                    if toks[ti].starts_with("CHG=") {
+                        chg = (std.num.parse_i64(toks[ti][4u64..toks[ti].len()]) catch { std.Malformed { .. } => 0i64, std.Overflow { .. } => 0i64 }).to_i8()
+                    }
+                }
+                let a = make_atom(sym, false, 0u16, chg, -1i8)
+                a.x = x * 32.0
+                a.y = -y * 32.0
+                a.z = z * 32.0
+                atoms.push(a)
+            } else if in_bond && toks.len() >= 4u64 {
+                let bt = parse_u64_or(toks[1u64], 1u64)
+                let a1 = parse_u64_or(toks[2u64], 1u64)
+                let a2 = parse_u64_or(toks[3u64], 1u64)
+                if a1 >= 1u64 && a2 >= 1u64 && a1 <= atoms.len() && a2 <= atoms.len() {
+                    let ord = match bt {
+                        2u64 => BondOrder.Double
+                        3u64 => BondOrder.Triple
+                        4u64 => BondOrder.Aromatic
+                        _ => BondOrder.Single
+                    }
+                    bonds.push(Bond { a: a1 - 1u64, b: a2 - 1u64, order: ord, is_aromatic: ord == .Aromatic })
+                }
+            }
+        }
+        return Molecule { name: title, atoms: atoms, bonds: bonds }
+    }
+
+    // V2000 format
+    if counts.len() < 6u64 {
+        fail .SyntaxError { detail: "V2000 counts line too short" }
+    }
+    let na = parse_u64_or(counts[0u64..3u64], 0u64)
+    let nb = parse_u64_or(counts[3u64..6u64], 0u64)
+    if 4u64 + na + nb > lines.len() {
+        fail .SyntaxError { detail: "V2000 atom/bond block truncated" }
+    }
+    let atoms: Vec<Atom> = []
+    for ai in 0u64..na {
+        let toks = split_ws(lines[4u64 + ai])
+        if toks.len() < 4u64 { fail .SyntaxError { detail: "malformed V2000 atom line $ai" } }
+        let x = parse_f64_or(toks[0u64], 0.0)
+        let y = parse_f64_or(toks[1u64], 0.0)
+        let z = parse_f64_or(toks[2u64], 0.0)
+        let sym = toks[3u64]
+        let a = make_atom(sym, false, 0u16, 0i8, -1i8)
+        a.x = x * 32.0
+        a.y = -y * 32.0
+        a.z = z * 32.0
+        atoms.push(a)
+    }
+    let bonds: Vec<Bond> = []
+    for bi in 0u64..nb {
+        let line = lines[4u64 + na + bi]
+        let toks = split_ws(line)
+        let (a1, a2, bt) = if line.len() >= 9u64 {
+            (
+                parse_u64_or(line[0u64..3u64], 0u64),
+                parse_u64_or(line[3u64..6u64], 0u64),
+                parse_u64_or(line[6u64..9u64], 1u64),
+            )
+        } else if toks.len() >= 3u64 {
+            (parse_u64_or(toks[0u64], 0u64), parse_u64_or(toks[1u64], 0u64), parse_u64_or(toks[2u64], 1u64))
+        } else {
+            fail .SyntaxError { detail: "malformed V2000 bond line $bi" }
+        }
+        if a1 >= 1u64 && a2 >= 1u64 && a1 <= atoms.len() && a2 <= atoms.len() {
+            let ord = match bt {
+                2u64 => BondOrder.Double
+                3u64 => BondOrder.Triple
+                4u64 => BondOrder.Aromatic
+                _ => BondOrder.Single
+            }
+            bonds.push(Bond { a: a1 - 1u64, b: a2 - 1u64, order: ord, is_aromatic: ord == .Aromatic })
+        }
+    }
+    // Parse optional V2000 `M  CHG` property lines
+    for li in (4u64 + na + nb)..lines.len() {
+        let pl = lines[li].trim()
+        if pl.starts_with("M  END") { break }
+        if pl.starts_with("M  CHG") {
+            let toks = split_ws(pl[6u64..pl.len()])
+            if toks.len() >= 1u64 {
+                let cnt = parse_u64_or(toks[0u64], 0u64)
+                let ti: u64 = 1u64
+                for _ in 0u64..cnt {
+                    if ti + 1u64 >= toks.len() { break }
+                    let ai = parse_u64_or(toks[ti], 0u64)
+                    let cv = std.num.parse_i64(toks[ti + 1u64]) catch {
+                        std.Malformed { .. } => 0i64
+                        std.Overflow { .. } => 0i64
+                    }
+                    if ai >= 1u64 && ai <= atoms.len() {
+                        atoms[ai - 1u64].formal_charge = cv.to_i8()
+                    }
+                    ti += 2u64
+                }
+            }
+        }
+    }
+    Molecule { name: title, atoms: atoms, bonds: bonds }
+}
+
+/// Implicit hydrogen count on atom `idx` under OpenSMILES organic valence rules.
+pub fn implicit_h_count(mol: Molecule, idx: u64) -> u8 {
+    let a = mol.atoms[idx]
+    if a.explicit_h >= 0i8 {
+        return a.explicit_h.to_u8()
+    }
+    let bo_sum = 0.0
+    let arom_deg: u64 = 0u64
+    for b in mol.bonds {
+        if b.a == idx || b.b == idx {
+            bo_sum += add_bond_order(b.order)
+            if b.is_aromatic { arom_deg += 1u64 }
+        }
+    }
+    if a.is_aromatic {
+        let base_val = match a.symbol {
+            "C" => 4.0
+            "N" => if arom_deg <= 2u64 { 3.0 } else { 3.0 }
+            "B" => 3.0
+            "P" => 3.0
+            _ => 2.0
+        }
+        if a.symbol == "C" {
+            let used = bo_sum
+            let rem = base_val - used
+            if rem >= 0.5 { return 1u8 } else { return 0u8 }
+        }
+        // Unbracketed aromatic n, o, s have 0 implicit H in OpenSMILES ([nH] uses explicit_h=1)
+        return 0u8
+    }
+    let bo_int = std.f64.round(bo_sum).to_i64()
+    let target: i64 = match a.symbol {
+        "B" => 3i64
+        "C" => 4i64
+        "N" => if bo_int <= 3i64 { 3i64 } else { 5i64 }
+        "O" => 2i64
+        "P" => if bo_int <= 3i64 { 3i64 } else { 5i64 }
+        "S" => if bo_int <= 2i64 { 2i64 } else if bo_int <= 4i64 { 4i64 } else { 6i64 }
+        "F" | "Cl" | "Br" | "I" => 1i64
+        "Si" => 4i64
+        "Se" => 2i64
+        "As" => 3i64
+        _ => 0i64
+    }
+    let diff = target - bo_int + a.formal_charge.to_i64()
+    if diff > 0i64 { diff.to_u8() } else { 0u8 }
+}
+
+priv fn bfs_shortest_path_excluding(adj: [Vec<u64>], src: u64, dst: u64) -> Option<Vec<u64>> {
+    let n = adj.len()
+    let parent: Vec<i64> = Vec.filled(n, -1i64)
+    let visited: Vec<bool> = Vec.filled(n, false)
+    let queue: Vec<u64> = [src]
+    visited[src] = true
+    let q_head: u64 = 0u64
+    while q_head < queue.len() {
+        let u = queue[q_head]
+        q_head += 1u64
+        if u == dst { break }
+        for nb in adj[u] {
+            if (u == src && nb == dst) || (u == dst && nb == src) { continue }
+            if !visited[nb] {
+                visited[nb] = true
+                parent[nb] = u.to_i64()
+                queue.push(nb)
+            }
+        }
+    }
+    if !visited[dst] { return .None }
+    let path: Vec<u64> = []
+    let cur = dst.to_i64()
+    while cur >= 0i64 {
+        path.push(cur.to_u64())
+        cur = parent[cur.to_u64()]
+    }
+    .Some(path)
+}
+
+priv fn ring_atom_mask(mol_n: u64, ring: [u64]) -> Vec<bool> {
+    let m = Vec.filled(mol_n, false)
+    for a in ring { m[a] = true }
+    m
+}
+
+/// Perceive a Smallest Set of Smallest Rings (SSSR) using shortest cycles over each bond
+/// and keeping cycles up to the graph's cyclomatic number (`E - V + C`).
+pub fn perceive_sssr(mol: Molecule) -> Vec<Vec<u64>> {
+    let n = mol.atoms.len()
+    if n < 3u64 { return [] }
+    let adj: Vec<Vec<u64>> = []
+    for _ in 0u64..n { adj.push([]) }
+    for b in mol.bonds {
+        adj[b.a].push(b.b)
+        adj[b.b].push(b.a)
+    }
+    // Count connected components for cyclomatic number
+    let vis = Vec.filled(n, false)
+    let comps: u64 = 0u64
+    for s in 0u64..n {
+        if vis[s] { continue }
+        comps += 1u64
+        let q: Vec<u64> = [s]
+        vis[s] = true
+        let qh: u64 = 0u64
+        while qh < q.len() {
+            let u = q[qh]
+            qh += 1u64
+            for nb in adj[u] {
+                if !vis[nb] {
+                    vis[nb] = true
+                    q.push(nb)
+                }
+            }
+        }
+    }
+    let target_rings = if mol.bonds.len() + comps > n {
+        mol.bonds.len() + comps - n
+    } else {
+        0u64
+    }
+    if target_rings == 0u64 { return [] }
+
+    let candidates: Vec<Vec<u64>> = []
+    for b in mol.bonds {
+        if bfs_shortest_path_excluding(adj.view_of(), b.a, b.b) is .Some(cyc) {
+            if cyc.len() >= 3u64 {
+                candidates.push(cyc)
+            }
+        }
+    }
+    candidates.sort_by { a, b =>
+        if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal }
+    }
+    // Deduplicate identical rings (same atom set) and select up to target_rings independent rings
+    let selected: Vec<Vec<u64>> = []
+    let seen_edges: Vec<bool> = Vec.filled(mol.bonds.len(), false)
+    for cyc in candidates {
+        if selected.len() >= target_rings { break }
+        let mask = ring_atom_mask(n, cyc.view_of())
+        let dup = for prev_r in selected {
+            if prev_r.len() != cyc.len() { continue }
+            let all_in = for a in prev_r {
+                if !mask[a] { break false }
+            } else {
+                true
+            }
+            if all_in { break true }
+        } else {
+            false
+        }
+        if dup { continue }
+        // Accept only if ring introduces at least one bond not yet covered
+        let covers_new = false
+        for bi in 0u64..mol.bonds.len() {
+            let bd = mol.bonds[bi]
+            if mask[bd.a] && mask[bd.b] && !seen_edges[bi] {
+                covers_new = true
+                seen_edges[bi] = true
+            }
+        }
+        if covers_new {
+            selected.push(cyc.clone())
+        }
+    }
+    selected
+}
+
+priv fn atom_in_any_ring(rings: [Vec<u64>], idx: u64) -> bool {
+    for r in rings {
+        if r.contains(idx) { return true }
+    }
+    false
+}
+
+/// Kekulize aromatic bonds into alternating single/double bonds while keeping `is_aromatic = true`.
+pub fn kekulize(mol: Molecule) -> Molecule {
+    let out_bonds: Vec<Bond> = []
+    let arom_indices: Vec<u64> = []
+    for i in 0u64..mol.bonds.len() {
+        let b = mol.bonds[i]
+        if b.is_aromatic {
+            out_bonds.push(Bond { a: b.a, b: b.b, order: .Single, is_aromatic: true })
+            arom_indices.push(i)
+        } else {
+            out_bonds.push(b)
+        }
+    }
+    if arom_indices.is_empty() {
+        return Molecule { name: mol.name.clone(), atoms: mol.atoms.clone(), bonds: out_bonds }
+    }
+    // Atoms eligible to carry an aromatic double bond: aromatic C (without exocyclic =O/=N/=S),
+    // or pyridine-like aromatic N (degree <= 2, no explicit H).
+    let needs_dbl: Vec<bool> = Vec.filled(mol.atoms.len(), false)
+    for i in 0u64..mol.atoms.len() {
+        let a = mol.atoms[i]
+        if a.is_aromatic {
+            let tot_deg: u64 = 0u64
+            let ext_dbl = false
+            for b in mol.bonds {
+                if b.a == i || b.b == i {
+                    tot_deg += 1u64
+                    if !b.is_aromatic && b.order == .Double {
+                        ext_dbl = true
+                    }
+                }
+            }
+            if a.symbol == "C" && !ext_dbl {
+                needs_dbl[i] = true
+            } else if a.symbol == "N" && a.explicit_h <= 0i8 && tot_deg <= 2u64 && !ext_dbl {
+                needs_dbl[i] = true
+            }
+        }
+    }
+    let matched: Vec<bool> = Vec.filled(mol.atoms.len(), false)
+    let _ = kekulize_dfs(mut out_bonds, arom_indices.view_of(), 0u64, needs_dbl.view_of(), mut matched)
+    Molecule { name: mol.name.clone(), atoms: mol.atoms.clone(), bonds: out_bonds }
+}
+
+priv fn kekulize_dfs(
+    mut bonds: Vec<Bond>,
+    arom_idx: [u64],
+    pos: u64,
+    needs_dbl: [bool],
+    mut matched: Vec<bool>,
+) -> bool {
+    if pos >= arom_idx.len() {
+        return for i in 0u64..needs_dbl.len() {
+            if needs_dbl[i] && !matched[i] { break false }
+        } else {
+            true
+        }
+    }
+    let bi = arom_idx[pos]
+    let u = bonds[bi].a
+    let v = bonds[bi].b
+    // Try assigning double bond if both endpoints need one and are unmatched
+    if needs_dbl[u] && needs_dbl[v] && !matched[u] && !matched[v] {
+        matched[u] = true
+        matched[v] = true
+        bonds[bi].order = .Double
+        if kekulize_dfs(mut bonds, arom_idx, pos + 1u64, needs_dbl, mut matched) {
+            return true
+        }
+        bonds[bi].order = .Single
+        matched[u] = false
+        matched[v] = false
+    }
+    kekulize_dfs(mut bonds, arom_idx, pos + 1u64, needs_dbl, mut matched)
+}
+
+/// Exact monoisotopic mass in Daltons (Da).
+pub fn exact_mass(mol: Molecule) -> f64 {
+    let total = 0.0
+    for i in 0u64..mol.atoms.len() {
+        let a = mol.atoms[i]
+        total += monoisotopic_mass(a.symbol, a.isotope)
+        total += implicit_h_count(mol, i).to_f64() * monoisotopic_mass("H", 0u16)
+    }
+    total
+}
+
+/// Average molecular weight in Daltons (Da).
+pub fn molecular_weight(mol: Molecule) -> f64 {
+    let total = 0.0
+    for i in 0u64..mol.atoms.len() {
+        let a = mol.atoms[i]
+        total += average_mass(a.symbol, a.isotope)
+        total += implicit_h_count(mol, i).to_f64() * average_mass("H", 0u16)
+    }
+    total
+}
+
+/// Hill-system molecular formula (`C`, `H`, then remaining elements alphabetically).
+pub fn molecular_formula(mol: Molecule) -> str {
+    let counts: Map<str, u64> = Map.new()
+    for i in 0u64..mol.atoms.len() {
+        let a = mol.atoms[i]
+        let cur = counts.lookup(a.symbol) ?? 0u64
+        counts.insert(a.symbol.clone(), cur + 1u64)
+        let h_imp = implicit_h_count(mol, i).to_u64()
+        if h_imp > 0u64 {
+            let hc = counts.lookup("H") ?? 0u64
+            counts.insert("H", hc + h_imp)
+        }
+    }
+    let out: str = ""
+    let has_c = counts.contains("C")
+    if has_c {
+        let cc = counts.lookup("C") ?? 0u64
+        out.push("C")
+        if cc > 1u64 { out.push("$cc") }
+        let hc = counts.lookup("H") ?? 0u64
+        if hc > 0u64 {
+            out.push("H")
+            if hc > 1u64 { out.push("$hc") }
+        }
+    }
+    let others: Vec<str> = []
+    counts.for_each { k, _v =>
+        if !has_c || (k != "C" && k != "H") {
+            others.push(k.clone())
+        }
+    }
+    others.sort()
+    for el in others {
+        let cnt = counts.lookup(el) ?? 0u64
+        out.push(el)
+        if cnt > 1u64 { out.push("$cnt") }
+    }
+    out
+}
+
+/// Compute physicochemical descriptors, Ertl TPSA, rotatable bonds, heuristic cLogP, and Lipinski Rule-of-5 violations.
+pub fn compute_descriptors(mol: Molecule) -> MolDescriptors {
+    let rings = perceive_sssr(mol)
+    let heavy: u64 = 0u64
+    let hbd: u64 = 0u64
+    let hba: u64 = 0u64
+    let tpsa: f64 = 0.0
+    let clogp: f64 = 0.0
+    for i in 0u64..mol.atoms.len() {
+        let a = mol.atoms[i]
+        let h = implicit_h_count(mol, i).to_u64()
+        if a.symbol != "H" { heavy += 1u64 }
+        // Degree & double-bond count
+        let deg: u64 = 0u64
+        let dbl: u64 = 0u64
+        for b in mol.bonds {
+            if b.a == i || b.b == i {
+                deg += 1u64
+                if b.order == .Double { dbl += 1u64 }
+            }
+        }
+        if a.symbol == "N" || a.symbol == "O" {
+            hba += 1u64
+            if h >= 1u64 { hbd += 1u64 }
+        }
+        // Ertl (2000) core TPSA fragments for neutral O/N
+        if a.symbol == "O" {
+            if dbl >= 1u64 {
+                tpsa += 17.07 // =O
+            } else if h >= 1u64 {
+                tpsa += 20.23 // -OH
+            } else {
+                tpsa += 9.23 // -O-
+            }
+            clogp -= 0.45
+        } else if a.symbol == "N" {
+            if a.is_aromatic {
+                if h >= 1u64 {
+                    tpsa += 15.79 // [nH]
+                } else if deg >= 3u64 {
+                    tpsa += 4.93 // tertiary aromatic -n(R)- (Ertl 2000 / RDKit)
+                } else {
+                    tpsa += 12.89 // pyridine-like :n:
+                }
+            } else if h >= 2u64 {
+                tpsa += 26.02 // -NH2
+            } else if h == 1u64 {
+                tpsa += 12.03 // -NH-
+            } else if deg >= 3u64 {
+                tpsa += 3.24 // -N<
+            } else {
+                tpsa += 23.79 // =N- / #N
+            }
+            clogp -= 0.55
+        } else if a.symbol == "C" {
+            clogp += if a.is_aromatic { 0.31 } else { 0.28 }
+        } else if a.symbol == "S" {
+            clogp += 0.65
+        } else if a.symbol == "F" {
+            clogp += 0.42
+        } else if a.symbol == "Cl" {
+            clogp += 0.69
+        } else if a.symbol == "Br" {
+            clogp += 0.85
+        } else if a.symbol == "I" {
+            clogp += 1.08
+        }
+    }
+    // Rotatable bonds: non-ring single bonds between heavy atoms each with total degree >= 2
+    let degs: Vec<u64> = Vec.filled(mol.atoms.len(), 0u64)
+    for b in mol.bonds {
+        degs[b.a] += 1u64
+        degs[b.b] += 1u64
+    }
+    let rot: u64 = 0u64
+    for b in mol.bonds {
+        if b.order == .Single && !b.is_aromatic {
+            if mol.atoms[b.a].symbol != "H" && mol.atoms[b.b].symbol != "H" {
+                if degs[b.a] >= 2u64 && degs[b.b] >= 2u64 {
+                    if !(atom_in_any_ring(rings.view_of(), b.a) && atom_in_any_ring(rings.view_of(), b.b)) {
+                        rot += 1u64
+                    }
+                }
+            }
+        }
+    }
+    let mw = molecular_weight(mol)
+    let em = exact_mass(mol)
+    let viol: u64 = 0u64
+    if mw > 500.0 { viol += 1u64 }
+    if hbd > 5u64 { viol += 1u64 }
+    if hba > 10u64 { viol += 1u64 }
+    if clogp > 5.0 { viol += 1u64 }
+    MolDescriptors {
+        formula: molecular_formula(mol),
+        exact_mass: em,
+        mol_weight: mw,
+        heavy_atoms: heavy,
+        hbd: hbd,
+        hba: hba,
+        tpsa: tpsa,
+        rotatable_bonds: rot,
+        clogp_est: clogp,
+        ring_count: rings.len(),
+        lipinski_violations: viol,
+    }
+}
+
+// ============================================================================
+// Circular Morgan ECFP4 (radius 2) 1024-bit Fingerprints & Tanimoto
+// ============================================================================
+
+@overflow(wrap)
+priv fn mix64(x_in: u64) -> u64 {
+    let x: u64 = x_in + 0x9e3779b97f4a7c15u64
+    x = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    x = (x ^ (x >> 27u64)) * 0x94d049bb133111ebu64
+    x ^ (x >> 31u64)
+}
+
+priv fn bond_code(b: Bond) -> u64 {
+    if b.is_aromatic { return 4u64 }
+    match b.order {
+        .Single => 1u64
+        .Double => 2u64
+        .Triple => 3u64
+        .Aromatic => 4u64
+    }
+}
+
+/// Compute a 1024-bit (16 x `u64`) radius-2 circular Morgan ECFP4 fingerprint (atom-order invariant).
+pub fn morgan_ecfp4(mol: Molecule) -> Vec<u64> {
+    let bits: Vec<u64> = Vec.filled(16u64, 0u64)
+    let n = mol.atoms.len()
+    if n == 0u64 { return bits }
+    let rings = perceive_sssr(mol)
+    let adj: Vec<Vec<(u64, u64)>> = []
+    for _ in 0u64..n { adj.push([]) }
+    for b in mol.bonds {
+        let bc = bond_code(b)
+        adj[b.a].push((b.b, bc))
+        adj[b.b].push((b.a, bc))
+    }
+    let ids: Vec<u64> = Vec.filled(n, 0u64)
+    for i in 0u64..n {
+        let a = mol.atoms[i]
+        let deg = adj[i].len()
+        let h = implicit_h_count(mol, i).to_u64()
+        let in_r: u64 = if atom_in_any_ring(rings.view_of(), i) { 1u64 } else { 0u64 }
+        let is_ar: u64 = if a.is_aromatic { 1u64 } else { 0u64 }
+        let raw = (a.atomic_num.to_u64() << 24u64)
+            | (deg << 16u64)
+            | (h << 12u64)
+            | ((a.formal_charge.to_i64() + 8i64).to_u64() << 4u64)
+            | (in_r << 1u64)
+            | is_ar
+        let id0 = mix64(raw)
+        ids[i] = id0
+        let bi = id0 & 1023u64
+        bits[bi >> 6u64] = bits[bi >> 6u64] | (1u64 << (bi & 63u64))
+    }
+    // Radii 1 and 2
+    for radius in 1u64..=2u64 {
+        let next_ids: Vec<u64> = Vec.filled(n, 0u64)
+        for i in 0u64..n {
+            let nbr_hashes: Vec<u64> = []
+            for nb in adj[i] {
+                let nh = mix64((nb.1 << 56u64) ^ ids[nb.0])
+                nbr_hashes.push(nh)
+            }
+            nbr_hashes.sort()
+            let acc = mix64(radius ^ ids[i])
+            for nh in nbr_hashes {
+                acc = mix64(acc ^ nh)
+            }
+            next_ids[i] = acc
+            let bi = acc & 1023u64
+            bits[bi >> 6u64] = bits[bi >> 6u64] | (1u64 << (bi & 63u64))
+        }
+        ids = next_ids
+    }
+    bits
+}
+
+priv fn popcount_u64(x_in: u64) -> u64 {
+    let x = x_in
+    let c: u64 = 0u64
+    while x != 0u64 {
+        x = x & (x - 1u64)
+        c += 1u64
+    }
+    c
+}
+
+pub fn fingerprint_bit_count(fp: [u64]) -> u64 {
+    let total: u64 = 0u64
+    for w in fp { total += popcount_u64(w) }
+    total
+}
+
+/// Tanimoto similarity coefficient in `[0.0, 1.0]` between two bit fingerprints.
+pub fn tanimoto_similarity(a: [u64], b: [u64]) -> f64 {
+    let len = if a.len() < b.len() { a.len() } else { b.len() }
+    let both: u64 = 0u64
+    let either: u64 = 0u64
+    for i in 0u64..len {
+        both += popcount_u64(a[i] & b[i])
+        either += popcount_u64(a[i] | b[i])
+    }
+    if either == 0u64 { 0.0 } else { both.to_f64() / either.to_f64() }
+}
+
+// ============================================================================
+// Backtracking Substructure Search (VF2-style pruning)
+// ============================================================================
+
+priv fn find_bond_between(bonds: [Bond], u: u64, v: u64) -> Option<Bond> {
+    for b in bonds {
+        if (b.a == u && b.b == v) || (b.a == v && b.b == u) {
+            return .Some(b)
+        }
+    }
+    .None
+}
+
+priv fn atom_matches(q: Atom, t: Atom) -> bool {
+    if q.symbol != t.symbol { return false }
+    if q.is_aromatic != t.is_aromatic { return false }
+    true
+}
+
+priv fn bond_matches(qb: Bond, tb: Bond) -> bool {
+    if qb.is_aromatic && tb.is_aromatic { return true }
+    qb.order == tb.order
+}
+
+/// Return `true` iff `query` embeds as a subgraph of `target`.
+pub fn has_substructure(target: Molecule, query: Molecule) -> bool {
+    let qn = query.atoms.len()
+    let tn = target.atoms.len()
+    if qn == 0u64 { return true }
+    if qn > tn { return false }
+    let mapping: Vec<i64> = Vec.filled(qn, -1i64)
+    let used: Vec<bool> = Vec.filled(tn, false)
+    substruct_dfs(target, query, 0u64, mut mapping, mut used)
+}
+
+priv fn substruct_dfs(
+    target: Molecule,
+    query: Molecule,
+    qi: u64,
+    mut mapping: Vec<i64>,
+    mut used: Vec<bool>,
+) -> bool {
+    let qn = query.atoms.len()
+    if qi == qn { return true }
+    let qa = query.atoms[qi]
+    for ti in 0u64..target.atoms.len() {
+        if used[ti] { continue }
+        if !atom_matches(qa, target.atoms[ti]) { continue }
+        // Check bond consistency against already-mapped query atoms
+        let ok = for prev_q in 0u64..qi {
+            if find_bond_between(query.bonds.view_of(), qi, prev_q) is .Some(qb) {
+                let prev_t = mapping[prev_q].to_u64()
+                if find_bond_between(target.bonds.view_of(), ti, prev_t) is .Some(tb) {
+                    if !bond_matches(qb, tb) { break false }
+                } else {
+                    break false
+                }
+            }
+        } else {
+            true
+        }
+        if !ok { continue }
+        mapping[qi] = ti.to_i64()
+        used[ti] = true
+        if substruct_dfs(target, query, qi + 1u64, mut mapping, mut used) {
+            return true
+        }
+        used[ti] = false
+        mapping[qi] = -1i64
+    }
+    false
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn push_f64(mut out: std.bytes.Bytes, x: f64, decimals: u8) {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, decimals)
+    out.push_str(s)
+}
+
+priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+/// Analyze a molecule from JSON `{ "smiles": "..." }` or `{ "molfile": "..." }`.
+/// Optional fields: `"query"` (SMARTS-lite SMILES substructure), `"compare"` (2nd SMILES for Tanimoto).
+pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let smi_opt = c.opt_str("smiles") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let mol_opt = c.opt_str("molfile") catch {
+        std.json.Bad { .. } => .None
+    }
+    let mol = if mol_opt is .Some(mf) {
+        parse_molfile(mf) catch {
+            MolError.SyntaxError { detail } => { write_err(mut out, detail); return }
+            MolError.InvalidValence { detail } => { write_err(mut out, detail); return }
+        }
+    } else if smi_opt is .Some(sm) {
+        parse_smiles(sm) catch {
+            MolError.SyntaxError { detail } => { write_err(mut out, detail); return }
+            MolError.InvalidValence { detail } => { write_err(mut out, detail); return }
+        }
+    } else {
+        write_err(mut out, "missing 'smiles' or 'molfile' field")
+        return
+    }
+    let desc = compute_descriptors(mol)
+    let fp = morgan_ecfp4(mol)
+    let bits_on = fingerprint_bit_count(fp.view_of())
+    let svg = render_svg(mol)
+    let query_opt = c.opt_str("query") catch { std.json.Bad { .. } => .None }
+    let cmp_opt = c.opt_str("compare") catch { std.json.Bad { .. } => .None }
+
+    out.push_str("{\"ok\":true,\"formula\":")
+    std.json.push_str(mut out, desc.formula)
+    out.push_str(",\"exact_mass\":")
+    push_f64(mut out, desc.exact_mass, 6u8)
+    out.push_str(",\"mol_weight\":")
+    push_f64(mut out, desc.mol_weight, 3u8)
+    out.push_str(",\"heavy_atoms\":")
+    out.push_u64(desc.heavy_atoms)
+    out.push_str(",\"bonds\":")
+    out.push_u64(mol.bonds.len())
+    out.push_str(",\"rings\":")
+    out.push_u64(desc.ring_count)
+    out.push_str(",\"hbd\":")
+    out.push_u64(desc.hbd)
+    out.push_str(",\"hba\":")
+    out.push_u64(desc.hba)
+    out.push_str(",\"tpsa\":")
+    push_f64(mut out, desc.tpsa, 2u8)
+    out.push_str(",\"rotatable_bonds\":")
+    out.push_u64(desc.rotatable_bonds)
+    out.push_str(",\"clogp_est\":")
+    push_f64(mut out, desc.clogp_est, 2u8)
+    out.push_str(",\"lipinski_violations\":")
+    out.push_u64(desc.lipinski_violations)
+    out.push_str(",\"ecfp4_on_bits\":")
+    out.push_u64(bits_on)
+    if query_opt is .Some(qs) {
+        let qmol = parse_smiles(qs) catch {
+            MolError.SyntaxError { detail } => { write_err(mut out, "invalid query SMILES: $detail"); return }
+            MolError.InvalidValence { detail } => { write_err(mut out, "invalid query SMILES: $detail"); return }
+        }
+        let qm_ok = has_substructure(mol, qmol)
+        out.push_str(",\"substructure_match\":")
+        out.push_str(if qm_ok { "true" } else { "false" })
+    }
+    if cmp_opt is .Some(cs) {
+        let cmol = parse_smiles(cs) catch {
+            MolError.SyntaxError { detail } => { write_err(mut out, "invalid compare SMILES: $detail"); return }
+            MolError.InvalidValence { detail } => { write_err(mut out, "invalid compare SMILES: $detail"); return }
+        }
+        let cfp = morgan_ecfp4(cmol)
+        let sim = tanimoto_similarity(fp.view_of(), cfp.view_of())
+        out.push_str(",\"tanimoto\":")
+        push_f64(mut out, sim, 4u8)
+    }
+    out.push_str(",\"svg\":")
+    std.json.push_str(mut out, svg)
+    out.push_str("}")
+}
+
+pub fn analyze_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    analyze_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

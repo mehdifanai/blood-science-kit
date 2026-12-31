@@ -1,0 +1,495 @@
+namespace blood_hgvs
+
+pub const VERSION: str = "0.1.0"
+
+@derive(Show, Eq)
+pub enum HgvsError {
+    SyntaxError { detail: str },
+    OutOfBounds { detail: str },
+}
+
+@derive(Copy, Show, Eq)
+pub enum CoordKind {
+    Coding,   // c.
+    Genomic,  // g.
+    Protein,  // p.
+}
+
+@derive(Copy, Show, Eq)
+pub enum EditKind {
+    Sub,
+    Del,
+    Ins,
+    Dup,
+    DelIns,
+}
+
+@derive(Show, Eq)
+pub struct HgvsVariant {
+    pub reference: str,
+    pub coord_kind: CoordKind,
+    pub pos_start: u64,       // 1-based anchor position
+    pub offset_start: i64,    // intronic offset (+1, -2, etc.)
+    pub pos_end: u64,
+    pub offset_end: i64,
+    pub edit_kind: EditKind,
+    pub ref_allele: str,
+    pub alt_allele: str,
+}
+
+@derive(Show, Eq)
+pub struct SpdiVariant {
+    pub seq_id: str,
+    pub pos0: u64,
+    pub deleted: str,
+    pub inserted: str,
+}
+
+/// Pure algebraic effect providing random access to a reference nucleic sequence.
+pub service RefSeqCap {
+    fn seq_id() -> str
+    fn seq_len() -> u64
+    fn base_at(pos0: u64) -> Option<u8>
+}
+
+/// Pure in-memory `RefSeqCap` layer (zero host I/O).
+pub layer InMemoryRefSeqCap(id: str, seq: str): RefSeqCap {
+    fn seq_id() -> str { id.clone() }
+    fn seq_len() -> u64 { seq.len() }
+    fn base_at(pos0: u64) -> Option<u8> {
+        if pos0 < seq.len() {
+            .Some(std.text.ascii_upper(seq.byte(pos0)))
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn parse_pos_offset(s: str, mut pos: u64) -> (u64, i64, u64) fails { HgvsError } {
+    let n = s.len()
+    let p_start = pos
+    while pos < n && is_digit(s.byte(pos)) {
+        pos += 1u64
+    }
+    if pos == p_start {
+        fail .SyntaxError { detail: "expected 1-based numeric position in HGVS" }
+    }
+    let anchor = std.num.parse_u64(s[p_start..pos]) catch {
+        std.Malformed { .. } => fail .SyntaxError { detail: "invalid numeric position" }
+        std.Overflow { .. } => fail .SyntaxError { detail: "position overflow" }
+    }
+    if anchor == 0u64 {
+        fail .SyntaxError { detail: "HGVS position must be >= 1" }
+    }
+    let off: i64 = 0i64
+    if pos < n && (s.byte(pos) == 43u8 || s.byte(pos) == 45u8) {
+        let sign: i64 = if s.byte(pos) == 45u8 { -1i64 } else { 1i64 }
+        pos += 1u64
+        let o_start = pos
+        while pos < n && is_digit(s.byte(pos)) {
+            pos += 1u64
+        }
+        if pos == o_start {
+            fail .SyntaxError { detail: "missing digits after intronic offset sign" }
+        }
+        let mag = std.num.parse_u64(s[o_start..pos]) catch {
+            std.Malformed { .. } => fail .SyntaxError { detail: "invalid intronic offset" }
+            std.Overflow { .. } => fail .SyntaxError { detail: "intronic offset overflow" }
+        }
+        off = sign * mag.to_i64()
+    }
+    (anchor, off, pos)
+}
+
+/// Parse an HGVS 20.05 variant string (`c.`, `g.`, `p.` substitutions, del, ins, dup, delins, intronic offsets).
+pub fn parse_hgvs(raw: str) -> HgvsVariant fails { HgvsError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail .SyntaxError { detail: "empty HGVS string" }
+    }
+    let colon_opt: Option<u64> = try { .Some(s.find(":")?) } catch { NotFound {} => .None }
+    let ref_name: str = if colon_opt is .Some(colon) { s[0u64..colon].trim().clone() } else { "" }
+    let body: str = if colon_opt is .Some(colon) { s[colon + 1u64..s.len()].trim().clone() } else { s.clone() }
+    if body.len() < 3u64 {
+        fail .SyntaxError { detail: "HGVS body too short" }
+    }
+    let kind = if body.starts_with("c.") {
+        CoordKind.Coding
+    } else if body.starts_with("g.") {
+        CoordKind.Genomic
+    } else if body.starts_with("p.") {
+        CoordKind.Protein
+    } else {
+        fail .SyntaxError { detail: "unsupported HGVS coordinate prefix (expected c., g., or p.)" }
+    }
+    let expr = body[2u64..body.len()]
+    if kind == .Protein {
+        // Parse protein edits: p.Gly12Asp, p.G12D, p.Arg23*, or range p.Trp24_Cys25del / p.Gly12_Val14dup / delinsAla
+        let i: u64 = 0u64
+        while i < expr.len() && is_alpha(expr.byte(i)) {
+            i += 1u64
+        }
+        if i == 0u64 {
+            fail .SyntaxError { detail: "missing reference amino acid in protein HGVS" }
+        }
+        let ref_aa: str = expr[0u64..i].clone()
+        let p_start = i
+        while i < expr.len() && is_digit(expr.byte(i)) {
+            i += 1u64
+        }
+        if i == p_start {
+            fail .SyntaxError { detail: "missing residue number in protein HGVS" }
+        }
+        let res_pos = std.num.parse_u64(expr[p_start..i]) catch {
+            std.Malformed { .. } => fail .SyntaxError { detail: "invalid protein residue number" }
+            std.Overflow { .. } => fail .SyntaxError { detail: "protein residue overflow" }
+        }
+        let res_end = res_pos
+        if i < expr.len() && expr.byte(i) == 95u8 {
+            i += 1u64
+            while i < expr.len() && is_alpha(expr.byte(i)) { i += 1u64 }
+            let e_start = i
+            while i < expr.len() && is_digit(expr.byte(i)) { i += 1u64 }
+            if i == e_start {
+                fail .SyntaxError { detail: "missing end residue number in protein HGVS range" }
+            }
+            res_end = std.num.parse_u64(expr[e_start..i]) catch {
+                std.Malformed { .. } => fail .SyntaxError { detail: "invalid protein end residue number" }
+                std.Overflow { .. } => fail .SyntaxError { detail: "protein end residue overflow" }
+            }
+            if res_end < res_pos {
+                fail .SyntaxError { detail: "reversed protein HGVS range ($res_pos > $res_end)" }
+            }
+        }
+        let alt_aa: str = expr[i..expr.len()].clone()
+        if alt_aa.is_empty() {
+            fail .SyntaxError { detail: "missing alternate amino acid or edit in protein HGVS" }
+        }
+        let ek = if alt_aa.starts_with("delins") {
+            EditKind.DelIns
+        } else if alt_aa == "del" {
+            EditKind.Del
+        } else if alt_aa == "dup" {
+            EditKind.Dup
+        } else if alt_aa.starts_with("ins") {
+            EditKind.Ins
+        } else {
+            EditKind.Sub
+        }
+        return HgvsVariant {
+            reference: ref_name,
+            coord_kind: .Protein,
+            pos_start: res_pos,
+            offset_start: 0i64,
+            pos_end: res_end,
+            offset_end: 0i64,
+            edit_kind: ek,
+            ref_allele: ref_aa,
+            alt_allele: alt_aa,
+        }
+    }
+
+    // Coding (c.) or Genomic (g.)
+    let cursor: u64 = 0u64
+    let (ps, os, next_c) = parse_pos_offset(expr, mut cursor)?
+    cursor = next_c
+    let pe = ps
+    let oe = os
+    if cursor < expr.len() && expr.byte(cursor) == 95u8 {
+        cursor += 1u64
+        let (p2, o2, next_c2) = parse_pos_offset(expr, mut cursor)?
+        pe = p2
+        oe = o2
+        cursor = next_c2
+        if pe < ps || (pe == ps && oe < os) {
+            fail .SyntaxError { detail: "reversed HGVS coordinate range" }
+        }
+    }
+    let tail = expr[cursor..expr.len()]
+    if tail.is_empty() {
+        fail .SyntaxError { detail: "missing HGVS edit expression" }
+    }
+    if tail.starts_with("delins") {
+        let ins_seq: str = std.text.ascii_upper_str(tail[6u64..tail.len()].clone())
+        if ins_seq.is_empty() { fail .SyntaxError { detail: "empty sequence after delins" } }
+        return HgvsVariant {
+            reference: ref_name, coord_kind: kind, pos_start: ps, offset_start: os, pos_end: pe, offset_end: oe,
+            edit_kind: .DelIns, ref_allele: "", alt_allele: ins_seq,
+        }
+    }
+    if tail.starts_with("del") {
+        let del_seq: str = std.text.ascii_upper_str(tail[3u64..tail.len()].clone())
+        return HgvsVariant {
+            reference: ref_name, coord_kind: kind, pos_start: ps, offset_start: os, pos_end: pe, offset_end: oe,
+            edit_kind: .Del, ref_allele: del_seq, alt_allele: "",
+        }
+    }
+    if tail.starts_with("dup") {
+        let dup_seq: str = std.text.ascii_upper_str(tail[3u64..tail.len()].clone())
+        return HgvsVariant {
+            reference: ref_name, coord_kind: kind, pos_start: ps, offset_start: os, pos_end: pe, offset_end: oe,
+            edit_kind: .Dup, ref_allele: dup_seq.clone(), alt_allele: dup_seq,
+        }
+    }
+    if tail.starts_with("ins") {
+        let ins_seq: str = std.text.ascii_upper_str(tail[3u64..tail.len()].clone())
+        if ins_seq.is_empty() { fail .SyntaxError { detail: "empty sequence after ins" } }
+        return HgvsVariant {
+            reference: ref_name, coord_kind: kind, pos_start: ps, offset_start: os, pos_end: pe, offset_end: oe,
+            edit_kind: .Ins, ref_allele: "", alt_allele: ins_seq,
+        }
+    }
+    let gt_opt: Option<u64> = try { .Some(tail.find(">")?) } catch { NotFound {} => .None }
+    let .Some(gt) = gt_opt else {
+        fail .SyntaxError { detail: "unrecognized HGVS edit: $tail" }
+    }
+    let r_a: str = std.text.ascii_upper_str(tail[0u64..gt].clone())
+    let a_a: str = std.text.ascii_upper_str(tail[gt + 1u64..tail.len()].clone())
+    if r_a.is_empty() || a_a.is_empty() {
+        fail .SyntaxError { detail: "substitution requires non-empty ref and alt alleles" }
+    }
+    if a_a.contains(">") {
+        fail .SyntaxError { detail: "substitution contains multiple '>' separators" }
+    }
+    HgvsVariant {
+        reference: ref_name, coord_kind: kind, pos_start: ps, offset_start: os, pos_end: pe, offset_end: oe,
+        edit_kind: .Sub, ref_allele: r_a, alt_allele: a_a,
+    }
+}
+
+/// Left-align and parsimoniously normalize a 0-based SPDI allele over `RefSeqCap`.
+/// Guaranteed idempotent: `normalize_spdi(normalize_spdi(v)) == normalize_spdi(v)`.
+pub fn normalize_spdi(pos0_in: u64, deleted_in: str, inserted_in: str) -> SpdiVariant needs { RefSeqCap } fails { HgvsError } {
+    let seq_len = RefSeqCap.seq_len()
+    let del: str = std.text.ascii_upper_str(deleted_in)
+    let ins: str = std.text.ascii_upper_str(inserted_in)
+    let pos0 = pos0_in
+    if pos0 + del.len() > seq_len {
+        fail .OutOfBounds { detail: "variant interval exceeds reference sequence length" }
+    }
+    // Step 1: Trim identical suffixes and left-roll whenever both share the trailing base or one becomes empty.
+    while true {
+        let dl = del.len()
+        let il = ins.len()
+        if dl > 0u64 && il > 0u64 && del.byte(dl - 1u64) == ins.byte(il - 1u64) {
+            let next_d = del[0u64..dl - 1u64].clone()
+            let next_i = ins[0u64..il - 1u64].clone()
+            del = next_d
+            ins = next_i
+            continue
+        }
+        // If one allele is empty and pos0 > 0, check if shifting left matches the trailing base of the non-empty allele.
+        if (dl == 0u64 || il == 0u64) && !(dl == 0u64 && il == 0u64) && pos0 > 0u64 {
+            let .Some(prev_b) = RefSeqCap.base_at(pos0 - 1u64) else { break }
+            let last_b = if dl > 0u64 { del.byte(dl - 1u64) } else { ins.byte(il - 1u64) }
+            if prev_b == last_b {
+                let p_str: str = ""
+                if prev_b < 128u8 {
+                    std.text.push_byte(mut p_str, prev_b)
+                }
+                pos0 -= 1u64
+                if dl > 0u64 {
+                    let next_d = "$p_str${del[0u64..dl - 1u64]}"
+                    del = next_d
+                } else {
+                    let next_i = "$p_str${ins[0u64..il - 1u64]}"
+                    ins = next_i
+                }
+                continue
+            }
+        }
+        break
+    }
+    // Step 2: Left-trim any identical prefix bases while both are non-empty.
+    while del.len() > 0u64 && ins.len() > 0u64 && del.byte(0u64) == ins.byte(0u64) {
+        let next_d = del[1u64..del.len()].clone()
+        let next_i = ins[1u64..ins.len()].clone()
+        del = next_d
+        ins = next_i
+        pos0 += 1u64
+    }
+    SpdiVariant {
+        seq_id: RefSeqCap.seq_id(),
+        pos0: pos0,
+        deleted: del.clone(),
+        inserted: ins.clone(),
+    }
+}
+
+priv fn ref_slice(start0: u64, end0: u64) -> str needs { RefSeqCap } fails { HgvsError } {
+    if end0 > RefSeqCap.seq_len() || end0 < start0 {
+        fail .OutOfBounds { detail: "reference slice out of bounds" }
+    }
+    let s: str = ""
+    for i in start0..end0 {
+        let .Some(b) = RefSeqCap.base_at(i) else {
+            fail .OutOfBounds { detail: "missing base at $i" }
+        }
+        if b < 128u8 {
+            std.text.push_byte(mut s, b)
+        }
+    }
+    s
+}
+
+/// Convert an exonic/genomic `HgvsVariant` into normalized SPDI over `RefSeqCap`.
+pub fn hgvs_to_spdi(v: HgvsVariant) -> SpdiVariant needs { RefSeqCap } fails { HgvsError } {
+    if v.coord_kind == .Protein {
+        fail .SyntaxError { detail: "protein HGVS cannot be normalized to genomic SPDI directly" }
+    }
+    if v.offset_start != 0i64 || v.offset_end != 0i64 {
+        fail .SyntaxError { detail: "intronic offset requires transcript exon/intron map for SPDI conversion" }
+    }
+    let p0 = v.pos_start - 1u64
+    let e0 = v.pos_end
+    match v.edit_kind {
+        .Sub => normalize_spdi(p0, v.ref_allele, v.alt_allele)?
+        .Del => {
+            let del_seq = if !v.ref_allele.is_empty() { v.ref_allele.clone() } else { ref_slice(p0, e0)? }
+            normalize_spdi(p0, del_seq, "")?
+        }
+        .Ins => normalize_spdi(v.pos_start, "", v.alt_allele)?
+        .Dup => {
+            let unit = if !v.ref_allele.is_empty() { v.ref_allele.clone() } else { ref_slice(p0, e0)? }
+            normalize_spdi(e0, "", unit)?
+        }
+        .DelIns => {
+            let del_seq = ref_slice(p0, e0)?
+            normalize_spdi(p0, del_seq, v.alt_allele)?
+        }
+    }
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+priv fn coord_label(k: CoordKind) -> str {
+    match k {
+        .Coding => "c"
+        .Genomic => "g"
+        .Protein => "p"
+    }
+}
+
+priv fn edit_label(k: EditKind) -> str {
+    match k {
+        .Sub => "sub"
+        .Del => "del"
+        .Ins => "ins"
+        .Dup => "dup"
+        .DelIns => "delins"
+    }
+}
+
+pub fn normalize_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let hgvs_opt = c.opt_str("hgvs") catch { std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return } }
+    let ref_seq = c.str_or("ref_seq", "ATCGGGGATAGCAATTTTAAACCCGGGTTTAAA") catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'ref_seq' field"); return } }
+    let seq_id = c.str_or("seq_id", "NC_SYNTH.1") catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'seq_id' field"); return } }
+    let gene_opt = c.opt_str("gene") catch { std.json.Bad { .. } => .None }
+    let dip_opt = c.opt_str("diplotype") catch { std.json.Bad { .. } => .None }
+
+    let parsed_opt: Option<HgvsVariant> = .None
+    let spdi_opt: Option<SpdiVariant> = .None
+    if hgvs_opt is .Some(hgvs_str) {
+        let parsed = parse_hgvs(hgvs_str) catch {
+            HgvsError.SyntaxError { detail } => { write_err(mut out, detail); return }
+            HgvsError.OutOfBounds { detail } => { write_err(mut out, detail); return }
+        }
+        if parsed.coord_kind != .Protein && parsed.offset_start == 0i64 && parsed.offset_end == 0i64 {
+            let sp = provide { InMemoryRefSeqCap(seq_id, ref_seq) } {
+                hgvs_to_spdi(parsed) catch {
+                    HgvsError.SyntaxError { detail } => { write_err(mut out, detail); return }
+                    HgvsError.OutOfBounds { detail } => { write_err(mut out, detail); return }
+                }
+            }
+            spdi_opt = .Some(sp)
+        }
+        parsed_opt = .Some(parsed)
+    } else if (c.opt_u64("pos0") catch { std.json.Bad { .. } => .None }) is .Some(pos0) {
+        let del = c.str_or("deleted", "") catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'deleted' string"); return } }
+        let ins = c.str_or("inserted", "") catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'inserted' string"); return } }
+        let sp = provide { InMemoryRefSeqCap(seq_id, ref_seq) } {
+            normalize_spdi(pos0, del, ins) catch {
+                HgvsError.SyntaxError { detail } => { write_err(mut out, detail); return }
+                HgvsError.OutOfBounds { detail } => { write_err(mut out, detail); return }
+            }
+        }
+        spdi_opt = .Some(sp)
+    }
+
+    out.push_str("{\"ok\":true")
+    if parsed_opt is .Some(parsed) {
+        out.push_str(",\"parsed\":{\"reference\":")
+        std.json.push_str(mut out, parsed.reference)
+        out.push_str(",\"coord\":")
+        std.json.push_str(mut out, coord_label(parsed.coord_kind))
+        out.push_str(",\"pos_start\":")
+        out.push_u64(parsed.pos_start)
+        out.push_str(",\"offset_start\":")
+        out.push_i64(parsed.offset_start)
+        out.push_str(",\"pos_end\":")
+        out.push_u64(parsed.pos_end)
+        out.push_str(",\"offset_end\":")
+        out.push_i64(parsed.offset_end)
+        out.push_str(",\"edit\":")
+        std.json.push_str(mut out, edit_label(parsed.edit_kind))
+        out.push_str("}")
+    }
+    if spdi_opt is .Some(sp) {
+        let canon = "${sp.seq_id}:${sp.pos0}:${sp.deleted}:${sp.inserted}"
+        out.push_str(",\"spdi\":")
+        std.json.push_str(mut out, canon)
+    }
+    if gene_opt is .Some(g) && dip_opt is .Some(d) {
+        if lookup_cpic_diplotype(g, d) is .Some(pgx) {
+            out.push_str(",\"cpic\":{\"gene\":")
+            std.json.push_str(mut out, pgx.gene)
+            out.push_str(",\"diplotype\":")
+            std.json.push_str(mut out, pgx.diplotype)
+            out.push_str(",\"phenotype\":")
+            std.json.push_str(mut out, pgx.phenotype)
+            out.push_str(",\"allele1_func\":")
+            std.json.push_str(mut out, pgx.allele1_func)
+            out.push_str(",\"allele2_func\":")
+            std.json.push_str(mut out, pgx.allele2_func)
+            if pgx.activity_score >= 0.0 {
+                let s: str = ""
+                std.text.push_f64_trimmed(mut s, pgx.activity_score, 2u8)
+                out.push_str(",\"activity_score\":")
+                out.push_str(s)
+            }
+            out.push_str(",\"note\":")
+            std.json.push_str(mut out, pgx.note)
+            out.push_str(",\"disclaimer\":")
+            std.json.push_str(mut out, pgx.disclaimer)
+            out.push_str("}")
+        } else {
+            out.push_str(",\"cpic\":null")
+        }
+    }
+    out.push_str("}")
+}
+
+pub fn normalize_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    normalize_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

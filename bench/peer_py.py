@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Pure-Python stdlib peer benchmark (core math only, matching identical synthetic inputs)."""
+import json
+import math
+import platform
+import time
+
+ITERS = 2000
+
+
+def bench(fn, iters=ITERS):
+    for _ in range(50):
+        fn()
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        fn()
+    dt = time.perf_counter() - t0
+    return {"usPerOp": round((dt * 1e6) / iters, 2), "opsPerSec": round(iters / dt)}
+
+
+def orcid_check(raw):
+    d = raw.replace("-", "")
+    if len(d) != 16:
+        return False
+    total = 0
+    for ch in d[:15]:
+        total = (total + (ord(ch) - 48)) * 2
+    chk = (12 - (total % 11)) % 11
+    return d[15] == "X" if chk == 10 else ord(d[15]) - 48 == chk
+
+
+def spdi_norm(seq, pos0, deleted, inserted):
+    p = pos0
+    while True:
+        if deleted and inserted and deleted[-1] == inserted[-1]:
+            deleted, inserted = deleted[:-1], inserted[:-1]
+            continue
+        if (not deleted or not inserted) and deleted != inserted and p > 0:
+            prev = seq[p - 1]
+            last = deleted[-1] if deleted else inserted[-1]
+            if prev == last:
+                p -= 1
+                if deleted:
+                    deleted = prev + deleted[:-1]
+                else:
+                    inserted = prev + inserted[:-1]
+                continue
+        break
+    while deleted and inserted and deleted[0] == inserted[0]:
+        deleted, inserted, p = deleted[1:], inserted[1:], p + 1
+    return (p, deleted, inserted)
+
+
+def medunits_scores():
+    ratio = 1.1 / 0.7
+    egfr = 142.0 * (min(ratio, 1.0) ** -0.241) * (max(ratio, 1.0) ** -1.2) * (0.9938 ** 70) * 1.012
+    lb, li, lc = math.log(1.4), math.log(1.2), math.log(1.1)
+    meld = 1.33 + 4.56 * lb + 0.82 - 0.24 * lb + 9.09 * li + 11.14 * lc + 1.85 * 0.1 - 1.83 * 0.1 * lc + 6.0
+    ledd = 400.0 + 1.5 * 100.0 + 1.0 * 100.0
+    return (egfr, round(meld), ledd)
+
+
+POLY = [(41.25, -95.95), (41.25, -95.925), (41.268, -95.925), (41.268, -95.95)]
+
+
+def raycast(lat, lon):
+    inside = False
+    j = len(POLY) - 1
+    for i, (yi, xi) in enumerate(POLY):
+        yj, xj = POLY[j]
+        if (yi > lat) != (yj > lat) and lon < xi + (lat - yi) * (xj - xi) / (yj - yi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def crc16_x25(data, extra=104):
+    crc = 0xFFFF
+    for b in data:
+        tmp = (b ^ (crc & 0xFF)) & 0xFF
+        tmp = (tmp ^ (tmp << 4)) & 0xFF
+        crc = ((crc >> 8) ^ (tmp << 8) ^ (tmp << 3) ^ (tmp >> 4)) & 0xFFFF
+    tmp = (extra ^ (crc & 0xFF)) & 0xFF
+    tmp = (tmp ^ (tmp << 4)) & 0xFF
+    return ((crc >> 8) ^ (tmp << 8) ^ (tmp << 3) ^ (tmp >> 4)) & 0xFFFF
+
+
+FRAME_BODY = bytes([18, 0, 0, 1, 1, 1, 33, 0, 0, 212, 48, 0, 0, 208, 129, 151, 24, 0, 198, 208, 198, 232, 253, 0, 0, 232, 253])
+
+print(json.dumps({
+    "runtime": {"python": platform.python_version(), "iters": ITERS},
+    "note": "Pure Python stdlib core math only (no JSON parse/emit or SVG render).",
+    "results": {
+        "hgvs_spdi_core_only": bench(lambda: spdi_norm("ATCGGGGATAGCAATTTTAAACCCGGGTTTAAA", 6, "G", "")),
+        "csl_orcid_core_only": bench(lambda: orcid_check("0000-0002-1825-0097")),
+        "mavlink_raycast_core_only": bench(lambda: raycast(41.258, -95.94)),
+        "mavlink_crc16_core_only": bench(lambda: crc16_x25(FRAME_BODY, 104)),
+        "medunits_scores_core_only": bench(medunits_scores),
+    },
+}, indent=2))
