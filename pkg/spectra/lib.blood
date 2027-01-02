@@ -227,6 +227,10 @@ pub fn parse_jcamp(raw: str) -> Spectrum fails { SpectraError } {
                     }
                 }
                 "PEAK TABLE" | "PEAKTABLE" => {
+                    let vu = std.text.ascii_upper_str(val)
+                    if !vu.is_empty() && !vu.contains("XY..XY") && !vu.contains("X,Y") {
+                        fail .InvalidInput { detail: "unsupported JCAMP-DX PEAK TABLE format '$val' (supported: XY..XY)" }
+                    }
                     mode = 2u8
                 }
                 "END" => {

@@ -1080,7 +1080,8 @@ pub fn kekulize(mol: Molecule) -> Molecule {
         }
     }
     let matched: Vec<bool> = Vec.filled(mol.atoms.len(), false)
-    let _ = kekulize_dfs(mut out_bonds, arom_indices.view_of(), 0u64, needs_dbl.view_of(), mut matched)
+    let budget: Vec<u64> = [0u64]
+    let _ = kekulize_dfs(mut out_bonds, arom_indices.view_of(), 0u64, needs_dbl.view_of(), mut matched, mut budget)
     Molecule { name: mol.name.clone(), atoms: mol.atoms.clone(), bonds: out_bonds }
 }
 
@@ -1090,7 +1091,12 @@ priv fn kekulize_dfs(
     pos: u64,
     needs_dbl: [bool],
     mut matched: Vec<bool>,
+    mut budget: Vec<u64>,
 ) -> bool {
+    budget[0u64] = budget[0u64] + 1u64
+    if budget[0u64] > 100000u64 {
+        return false
+    }
     if pos >= arom_idx.len() {
         return for i in 0u64..needs_dbl.len() {
             if needs_dbl[i] && !matched[i] { break false }
@@ -1106,14 +1112,14 @@ priv fn kekulize_dfs(
         matched[u] = true
         matched[v] = true
         bonds[bi].order = .Double
-        if kekulize_dfs(mut bonds, arom_idx, pos + 1u64, needs_dbl, mut matched) {
+        if kekulize_dfs(mut bonds, arom_idx, pos + 1u64, needs_dbl, mut matched, mut budget) {
             return true
         }
         bonds[bi].order = .Single
         matched[u] = false
         matched[v] = false
     }
-    kekulize_dfs(mut bonds, arom_idx, pos + 1u64, needs_dbl, mut matched)
+    kekulize_dfs(mut bonds, arom_idx, pos + 1u64, needs_dbl, mut matched, mut budget)
 }
 
 /// Exact monoisotopic mass in Daltons (Da).
@@ -1364,7 +1370,7 @@ pub fn morgan_ecfp4(mol: Molecule) -> Vec<u64> {
         let raw = (a.atomic_num.to_u64() << 24u64)
             | (deg << 16u64)
             | (h << 12u64)
-            | ((a.formal_charge.to_i64() + 8i64).to_u64() << 4u64)
+            | ((a.formal_charge.to_i64() + 16i64).to_u64() << 4u64)
             | (in_r << 1u64)
             | is_ar
         let id0 = mix64(raw)

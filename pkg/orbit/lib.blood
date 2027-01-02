@@ -316,18 +316,14 @@ priv fn wrap_rad_pm_pi(x: f64) -> f64 {
 
 priv fn wrap_rad_0_tau(x: f64) -> f64 {
     if !std.f64.is_finite(x) { return 0.0 }
-    let r = x - std.f64.TAU * std.f64.round(x / std.f64.TAU)
-    while r < 0.0 { r += std.f64.TAU }
-    while r >= std.f64.TAU { r -= std.f64.TAU }
-    r
+    let r = x - std.f64.TAU * std.f64.floor(x / std.f64.TAU)
+    if r < 0.0 || r >= std.f64.TAU || !std.f64.is_finite(r) { 0.0 } else { r }
 }
 
 priv fn wrap_deg_0_360(x: f64) -> f64 {
     if !std.f64.is_finite(x) { return 0.0 }
-    let r = x - 360.0 * std.f64.round(x / 360.0)
-    while r < 0.0 { r += 360.0 }
-    while r >= 360.0 { r -= 360.0 }
-    r
+    let r = x - 360.0 * std.f64.floor(x / 360.0)
+    if r < 0.0 || r >= 360.0 || !std.f64.is_finite(r) { 0.0 } else { r }
 }
 
 priv fn wrap_lon_pm180(x: f64) -> f64 {
@@ -583,6 +579,9 @@ pub fn propagate_track(
     if duration_min < 0.0 || duration_min > 1440.0 {
         fail .InvalidElement { detail: "duration_min must be in [0, 1440]" }
     }
+    if std.f64.abs(t0_min) > 1.0e9 {
+        fail .InvalidElement { detail: "t0_min magnitude must be <= 1e9" }
+    }
     if step_min <= 0.0 {
         fail .InvalidElement { detail: "step_min must be > 0" }
     }
@@ -725,6 +724,12 @@ pub fn propagate_json_into(input: [u8], mut out: std.bytes.Bytes) {
         let m_d = c.f64_or("mean_anom_deg", 0.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'mean_anom_deg'"); return } }
         let n_d = c.f64_or("n_rev_day", 15.5) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'n_rev_day'"); return } }
         let nm = c.str_or("name", "KEPLER") catch { std.json.Bad { .. } => "KEPLER" }
+        if !std.f64.is_finite(raan_d) || std.f64.abs(raan_d) > 1.0e9
+            || !std.f64.is_finite(argp_d) || std.f64.abs(argp_d) > 1.0e9
+            || !std.f64.is_finite(m_d) || std.f64.abs(m_d) > 1.0e9 {
+            write_err(mut out, "angular elements must be finite and within +/-1e9 deg")
+            return
+        }
         validate_elements(inc_d, ecc_d, n_d) catch {
             OrbitError.ParseError { detail } => { write_err(mut out, detail); return }
             OrbitError.ChecksumError { detail } => { write_err(mut out, detail); return }

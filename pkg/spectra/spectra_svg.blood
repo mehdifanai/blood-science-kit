@@ -64,12 +64,11 @@ pub fn render_svg(spec: Spectrum) -> str {
     let s: str = ""
     s.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 520 240\" role=\"img\" aria-label=\"Spectrum ${escape_xml(lbl_title)}\">")
 
-    if spec.peaks.is_empty() && spec.raw_x.is_empty() {
+    let use_profile = spec.is_continuous && spec.raw_x.len() >= 2u64 && spec.raw_y.len() == spec.raw_x.len()
+    if !use_profile && spec.peaks.is_empty() {
         s.push("<text x=\"260\" y=\"120\" fill=\"currentColor\" font-family=\"ui-monospace, Consolas, monospace\" font-size=\"12\" text-anchor=\"middle\">No spectral data</text></svg>")
         return s
     }
-
-    let use_profile = spec.is_continuous && spec.raw_x.len() >= 2u64 && spec.raw_y.len() == spec.raw_x.len()
     let min_x = 0.0
     let max_x = 1.0
     let max_y = 1.0

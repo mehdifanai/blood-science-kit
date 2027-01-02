@@ -429,6 +429,12 @@ const checks = [
   ["phylo_huge_gap_penalty_rejected", callExport("phylo_analyze", { op: "align", seq_a: "ACGT", seq_b: "ACGT", gap_open: -1e30, gap_extend: -1 }).data.ok === false],
   ["mol_huge_product_idx_rejected", callExport("mol_analyze", { reaction: "FeS2 + O2 -> Fe2O3 + SO2", desired_product_index: 1e30 }).data.ok === false],
   ["cif_huge_occupancy_rejected", callExport("cif_analyze", { cif: "data_x\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 5\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\nSi1 Si 0 0 0 1e30\n" }).data.ok === false],
+  ["orbit_huge_t0_rejected", callExport("orbit_propagate", { n_rev_day: 15.5, t0_min: 1e20 }).data.ok === false && callExport("orbit_propagate", { n_rev_day: 15.5, mean_anom_deg: 1e60 }).data.ok === false],
+  ["mol_neg9_charge_no_trap", callExport("mol_analyze", { smiles: "[C-9]" }).data.ok === true],
+  ["spectra_one_point_zero_no_panic", callExport("spectra_analyze", { jcamp: "##TITLE=OnePt\n##XYDATA=(X++(Y..Y))\n100 0\n##END=" }).data.ok === false || callExport("spectra_analyze", { jcamp: "##TITLE=OnePt\n##XYDATA=(X++(Y..Y))\n100 0\n##END=" }).data.svg.includes("<svg ")],
+  ["spectra_xyw_peak_table_rejected", callExport("spectra_analyze", { jcamp: "##TITLE=XYW\n##PEAK TABLE=(XYW..XYW)\n100 10 1\n##END=" }).data.ok === false],
+  ["cif_hm_p43212_tetragonal", callExport("cif_analyze", { cif: "data_t\n_symmetry_space_group_name_H-M 'P 43 21 2'\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 8\n" }).data.crystal_system === "tetragonal"],
+  ["cif_hm_p121c1_monoclinic", callExport("cif_analyze", { cif: "data_m\n_symmetry_space_group_name_H-M 'P 1 21/c 1'\n_cell_length_a 5\n_cell_length_b 6\n_cell_length_c 7\n_cell_angle_beta 100\n" }).data.crystal_system === "monoclinic"],
 ];
 
 const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
