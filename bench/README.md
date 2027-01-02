@@ -14,11 +14,11 @@ node bench/verify_wasm.mjs .blood-db/blood_science_kit.wasm
 | Metric | Bytes | KiB |
 | --- | ---: | ---: |
 | Host imports | `0` | — |
-| Raw `.wasm` (all 12 packages) | `797,220` | `778.5` |
-| Gzip (level 9) | `324,214` | `316.6` |
-| Brotli | `247,959` | `242.1` |
+| Raw `.wasm` (all 12 packages) | `797,221` | `778.5` |
+| Gzip (level 9) | `324,263` | `316.7` |
+| Brotli | `247,782` | `242.0` |
 
-`verify_wasm.mjs` passed **`79/79`** assertions across all 12 C-ABI exports (including all `v0.1.0` hardening checks plus degree-2 `[n+]1ccccc1` and anionic `[p-]1cccc1` kekulization, `[C-9]` negative-charge fingerprint, `FeS2 + O2` reaction balancing & limiting reagent, `CuSO4*5H2O` hydrate parsing, BibTeX import/export with LaTeX diacritics, JCAMP-DX/MGF neutral-loss/cosine/SVG/1-pt zero/XYW rejection, CIF 1.1 metric-tensor/XRD/listed-site density/SVG/`P 43 21 2` tetragonal & `P 1 21/c 1` monoclinic H-M classification, Newick/RF/FASTA BLOSUM62/SVG, TLE Kepler+J2 ground track/pass/SVG/huge `t0_min` & `mean_anom_deg` rejection, Michaelis-Menten/4PL Hill/Arrhenius LM fits/SVG, CODATA 2022/GUM Cholesky/IAPWS-95/Peng-Robinson/psychrometrics, 4 untrusted-JSON `f64 -> int` overflow guards, and forced 16-byte buffer resize via negative `-required_len` returns).
+`verify_wasm.mjs` passed **`82/82`** assertions across all 12 C-ABI exports (including all `v0.1.0` hardening checks plus degree-2 `[n+]1ccccc1` and anionic `[p-]1cccc1` kekulization, `[C-9]` negative-charge fingerprint, `FeS2 + O2` reaction balancing & limiting reagent, `CuSO4*5H2O` hydrate parsing, BibTeX import/export with LaTeX diacritics, JCAMP-DX/MGF neutral-loss/cosine/SVG/1-pt zero/XYW rejection, CIF 1.1 metric-tensor/XRD/listed-site density/SVG/spaced & compact H-M classification (`P 43 21 2`, `P 1 21/c 1`, `Pna21`, `Cmce`, `P121/c1`, `P-43m`, `I-43d`, `P43212`, `P213`), Newick/RF/FASTA BLOSUM62/SVG, TLE Kepler+J2 ground track/pass/SVG/huge `t0_min` & `mean_anom_deg` rejection, Michaelis-Menten/4PL Hill/Arrhenius LM fits/SVG, CODATA 2022/GUM Cholesky/IAPWS-95/Peng-Robinson/psychrometrics, 4 untrusted-JSON `f64 -> int` overflow guards, and forced 16-byte buffer resize via negative `-required_len` returns).
 
 ## Blood WASM Steady-State (`bench/bench_suite.mjs`, 1,000 iterations)
 

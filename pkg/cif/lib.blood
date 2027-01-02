@@ -252,8 +252,10 @@ pub fn crystal_system_from_hm(hm: str) -> str {
         return "unknown"
     }
 
-    // Compact path (single token, e.g. `Fd-3m`, `Pm-3m`, `P43212`, `P21/c`, `P-1`).
-    let compact = toks[0u64]
+    // Compact path (single token, e.g. `Fd-3m`, `Pm-3m`, `P-43m`, `P213`, `Pna21`, `P43212`, `P21/c`, `P-1`).
+    let compact_raw = toks[0u64]
+    let colon_pos: Option<u64> = try { .Some(compact_raw.find(":")?) } catch { NotFound {} => .None }
+    let compact = if colon_pos is .Some(cp) { compact_raw[0u64..cp].clone() } else { compact_raw.clone() }
     if compact.len() < 2u64 { return "unknown" }
     let first = compact.byte(0u64)
     let is_lattice = first == 80u8 || first == 65u8 || first == 66u8 || first == 67u8
@@ -262,28 +264,49 @@ pub fn crystal_system_from_hm(hm: str) -> str {
     let bl = std.text.ascii_lower_str(body)
     if bl.is_empty() { return "unknown" }
 
-    // Known compact cubic patterns (avoid matching tetragonal `43212` / `4322` / `43`).
-    if bl.contains("-3") && !bl.starts_with("-3") && !bl.starts_with("6") && !bl.starts_with("3") {
-        return "cubic"
-    }
-    if bl == "23" || bl == "432" || bl == "4332" || bl == "4132" || bl == "4232"
-        || bl == "43m" || bl == "m3" || bl == "m3m" || bl == "m3c" || bl == "m3n"
-        || bl == "d3" || bl == "d3d" || bl == "a3" || bl == "a3d" || bl == "n3"
-        || bl == "n3m" || bl == "n3n" || bl == "c3" || bl == "c3c" {
+    // All 36 cubic space groups (#195..=230), avoiding tetragonal `43`, `4322`, `43212`.
+    if bl == "23" || bl == "213"
+        || bl == "m-3" || bl == "m3" || bl == "n-3" || bl == "n3"
+        || bl == "a-3" || bl == "a3" || bl == "d-3" || bl == "d3"
+        || bl == "432" || bl == "4132" || bl == "4232" || bl == "4332"
+        || bl == "-43m" || bl == "-43n" || bl == "-43c" || bl == "-43d"
+        || bl == "43m" || bl == "43n" || bl == "43c" || bl == "43d"
+        || bl == "m-3m" || bl == "m3m" || bl == "n-3n" || bl == "n3n"
+        || bl == "m-3n" || bl == "m3n" || bl == "n-3m" || bl == "n3m"
+        || bl == "m-3c" || bl == "m3c" || bl == "d-3m" || bl == "d3m"
+        || bl == "d-3c" || bl == "d3c" || bl == "a-3d" || bl == "a3d" {
         return "cubic"
     }
     if bl.starts_with("6") || bl.starts_with("-6") { return "hexagonal" }
     if bl.starts_with("3") || bl.starts_with("-3") || first == 82u8 { return "trigonal" }
     if bl.starts_with("4") || bl.starts_with("-4") { return "tetragonal" }
     if bl == "1" || bl == "-1" { return "triclinic" }
-    if bl.contains("212121") || bl.contains("222") || bl == "mmm" || bl == "mm2"
-        || bl == "nma" || bl == "bca" || bl == "cam" || bl == "cma" || bl == "mma"
-        || bl == "bam" || bl == "nnm" {
-        return "orthorhombic"
+
+    // Slot-counting scan for orthorhombic (#16..=74) vs monoclinic (#3..=15).
+    let non_one: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bl.len() {
+        let c = bl.byte(i)
+        if c == 49u8 { // '1'
+            i += 1u64
+        } else if c == 50u8 { // '2', '21', '2/m', '21/c'
+            non_one += 1u64
+            i += 1u64
+            if i < bl.len() && bl.byte(i) == 49u8 {
+                i += 1u64
+            }
+            if i + 1u64 < bl.len() && bl.byte(i) == 47u8 {
+                i += 2u64
+            }
+        } else if c == 109u8 || c == 97u8 || c == 98u8 || c == 99u8 || c == 110u8 || c == 100u8 || c == 101u8 {
+            non_one += 1u64
+            i += 1u64
+        } else {
+            i += 1u64
+        }
     }
-    if bl.contains("2") || bl.contains("m") || bl.contains("c") || bl.contains("a") || bl.contains("b") || bl.contains("n") {
-        return "monoclinic"
-    }
+    if non_one >= 3u64 { return "orthorhombic" }
+    if non_one >= 1u64 { return "monoclinic" }
     "unknown"
 }
 

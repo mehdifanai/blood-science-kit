@@ -2,7 +2,7 @@
 
 ## v0.2.0 (2027-01-02)
 
-Expanded `blood-science-kit` from **6 to 12 zero-capability (`caps: []`) pure-Blood (`v0.0.28`) scientific libraries**, upgraded `blood_mol`, `blood_csl`, and `blood_hgvs`, wired all 12 C-ABI WASM exports (`0` host imports) and CLI subcommands, and launched the 12-tab Browser WASM Studio (`121/121` Blood tests, `0` lint findings, `79/79` WASM assertions, `15/15` CLI smoke checks).
+Expanded `blood-science-kit` from **6 to 12 zero-capability (`caps: []`) pure-Blood (`v0.0.28`) scientific libraries**, upgraded `blood_mol`, `blood_csl`, and `blood_hgvs`, wired all 12 C-ABI WASM exports (`0` host imports) and CLI subcommands, and launched the 12-tab Browser WASM Studio (`121/121` Blood tests, `0` lint findings, `82/82` WASM assertions, `15/15` CLI smoke checks).
 
 ### New Zero-Capability Packages (`caps: []`)
 
@@ -21,7 +21,7 @@ Expanded `blood-science-kit` from **6 to 12 zero-capability (`caps: []`) pure-Bl
 
 ### WASM, CLI, Studio & Verification
 
-- **`wasm` & `examples`**: Exposed 12 C-ABI exports (`mol_analyze`, `hgvs_normalize`, `cdisc_inspect`, `csl_format`, `mavlink_verify`, `medunits_eval`, `spectra_analyze`, `cif_analyze`, `phylo_analyze`, `orbit_propagate`, `kinetics_fit`, `metrology_eval`; `0` host imports, `778.5 KiB` raw / `316.6 KiB` gzip-9 / `242.1 KiB` Brotli) and 12 CLI subcommands; guarded `f64 -> i64/u64` conversions across `orbit`, `phylo`, `mol`, and `cif`, replaced `while` wrap loops with `floor`-based wrapping + `±1e9` bounds in `orbit`, offset ECFP4 formal charge by `+16` and capped `kekulize_dfs` search budget in `mol`, fixed empty-peaks SVG guard and `PEAK TABLE` format validation in `spectra`, and upgraded token-aware H-M crystal-system classification (`P 43 21 2` tetragonal, `P 1 21/c 1` monoclinic) in `cif`.
+- **`wasm` & `examples`**: Exposed 12 C-ABI exports (`mol_analyze`, `hgvs_normalize`, `cdisc_inspect`, `csl_format`, `mavlink_verify`, `medunits_eval`, `spectra_analyze`, `cif_analyze`, `phylo_analyze`, `orbit_propagate`, `kinetics_fit`, `metrology_eval`; `0` host imports, `778.5 KiB` raw / `316.7 KiB` gzip-9 / `242.0 KiB` Brotli) and 12 CLI subcommands; guarded `f64 -> i64/u64` conversions across `orbit`, `phylo`, `mol`, and `cif`, replaced `while` wrap loops with `floor`-based wrapping + `±1e9` bounds in `orbit`, offset ECFP4 formal charge by `+16` and capped `kekulize_dfs` search budget in `mol`, fixed empty-peaks SVG guard and `PEAK TABLE` format validation in `spectra`, and upgraded spaced + compact Hermann-Mauguin crystal-system classification (all 36 cubic groups + slot-counting orthorhombic/monoclinic) in `cif`.
 - **`docs/`**: Upgraded to a 12-tab Browser WASM Studio (6×2 desktop / 3×4 mobile grid, full 8-site diamond-cubic Silicon CIF preset giving `ρ = 2.3292 g/cm³`); extended `sanitizeSvgNode` allowlist (`title`, `fill-opacity`, `stroke-opacity`, `opacity`, `transform`, `rx`, `ry`) while preserving `javascript:`/`url(` rejection so rotated Y-axis labels and translucent plot elements render cleanly under strict CSP.
 
 ## v0.1.0 (2026-12-31)
