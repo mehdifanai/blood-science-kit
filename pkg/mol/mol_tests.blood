@@ -248,3 +248,113 @@ test "verify_property_disconnected_mass_additivity" {
         diff < 1e-9 && std.f64.abs(self_sim - 1.0) < 1e-9 && self_sub
     }
 }
+
+test "sssr_cubane_polycyclic_aromatic_kekulize_and_multidigit_rings" {
+    // Cubane (V=8, E=12, C=1): exact cyclomatic number is 5
+    let cubane = parse_smiles("C12C3C4C1C5C2C3C45")?
+    assert molecular_formula(cubane) == "C8H8"
+    assert perceive_sssr(cubane).len() == 5u64
+
+    // Four cyclopropanes fused around a cyclobutane core (V=8, E=12, C=1):
+    // every edge lies in a 3-cycle, requiring Horton (v, e) candidates to recover the 4-cycle (rank 5)
+    let fused_tri = parse_smiles("C126CC23CC34CC41C6")?
+    assert perceive_sssr(fused_tri).len() == 5u64
+
+    // Coronene (V=24, E=30, C=1): cyclomatic number 7
+    let coronene = parse_smiles("c1cc2ccc3ccc4ccc5ccc6ccc1c7c2c3c4c5c67")?
+    assert perceive_sssr(coronene).len() == 7u64
+
+    // Prismane (V=6, E=9, C=1): cyclomatic number 4
+    let prismane = parse_smiles("C12C3C1C4C2C34")?
+    assert molecular_formula(prismane) == "C6H6"
+    assert perceive_sssr(prismane).len() == 4u64
+
+    // Bicyclo[2.2.2]octane (V=8, E=9, C=1): cyclomatic number 2
+    let bicyclo = parse_smiles("C1CC2CCC1CC2")?
+    assert molecular_formula(bicyclo) == "C8H14"
+    assert perceive_sssr(bicyclo).len() == 2u64
+
+    // Naphthalene (2 rings, 5 kekule double bonds) and Anthracene (3 rings, 7 kekule double bonds)
+    let naph = parse_smiles("c1ccc2ccccc2c1")?
+    assert perceive_sssr(naph).len() == 2u64
+    let naph_dbl: u64 = 0u64
+    for b in kekulize(naph).bonds { if b.order == .Double { naph_dbl += 1u64 } }
+    assert naph_dbl == 5u64
+
+    let anth = parse_smiles("c1ccc2cc3ccccc3cc2c1")?
+    assert perceive_sssr(anth).len() == 3u64
+    let anth_dbl: u64 = 0u64
+    for b in kekulize(anth).bonds { if b.order == .Double { anth_dbl += 1u64 } }
+    assert anth_dbl == 7u64
+
+    // Indole ([nH] contributes lone pair, 4 kekule double bonds) and Purine (4 kekule double bonds)
+    let indole = parse_smiles("c1ccc2[nH]ccc2c1")?
+    assert perceive_sssr(indole).len() == 2u64
+    let ind_dbl: u64 = 0u64
+    for b in kekulize(indole).bonds { if b.order == .Double { ind_dbl += 1u64 } }
+    assert ind_dbl == 4u64
+
+    let purine = parse_smiles("c1ncc2[nH]cnc2n1")?
+    assert perceive_sssr(purine).len() == 2u64
+    let pur_dbl: u64 = 0u64
+    for b in kekulize(purine).bonds { if b.order == .Double { pur_dbl += 1u64 } }
+    assert pur_dbl == 4u64
+
+    // Pyridine N-oxide [n+]1([O-])ccccc1, protonated pyridinium [nH+]1ccccc1, and phosphabenzene c1cc[p]cc1 kekulize to 3 double bonds
+    let py_nox = parse_smiles("[n+]1([O-])ccccc1")?
+    let py_dbl: u64 = 0u64
+    for b in kekulize(py_nox).bonds { if b.order == .Double { py_dbl += 1u64 } }
+    assert py_dbl == 3u64
+
+    let py_h = parse_smiles("[nH+]1ccccc1")?
+    let pyh_dbl: u64 = 0u64
+    for b in kekulize(py_h).bonds { if b.order == .Double { pyh_dbl += 1u64 } }
+    assert pyh_dbl == 3u64
+
+    let phosp = parse_smiles("c1cc[p]cc1")?
+    let ph_dbl: u64 = 0u64
+    for b in kekulize(phosp).bonds { if b.order == .Double { ph_dbl += 1u64 } }
+    assert ph_dbl == 3u64
+
+    // Multi-digit %10 ring closure (cyclohexane)
+    let cyc10 = parse_smiles("C%10CCCCC%10")?
+    assert perceive_sssr(cyc10).len() == 1u64
+    assert molecular_formula(cyc10) == "C6H12"
+
+    // Conflicting explicit ring-closure bond orders rejected
+    let conflict_err = try { let _ = parse_smiles("C=1CCC#1")?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert conflict_err
+}
+
+test "verify_property_sssr_cyclomatic_exact" {
+    let cases: Vec<(str, u64)> = [
+        ("C1CC1", 1u64),
+        ("c1ccccc1", 1u64),
+        ("c1ccc2ccccc2c1", 2u64),
+        ("C1CC2CCC1CC2", 2u64),
+        ("C12C3C4C1C5C2C3C45", 5u64),
+        ("C126CC23CC34CC41C6", 5u64),
+        ("c1cc2ccc3ccc4ccc5ccc6ccc1c7c2c3c4c5c67", 7u64),
+        ("C12C3C1C4C2C34", 4u64),
+        ("c1ccccc1.c1ccccc1", 2u64),
+        ("CCC", 0u64),
+    ]
+    verify.property(.{ seed: 202662u64, trials: 80u64, name: "sssr_cyclomatic_exact" }) { mut t =>
+        let entry = cases[t.pick(cases.len())]
+        let mol = parse_smiles(entry.0) catch {
+            MolError.SyntaxError { .. } => return false
+            MolError.InvalidValence { .. } => return false
+            MolError.UnsupportedElement { .. } => return false
+        }
+        let rings = perceive_sssr(mol)
+        if rings.len() != entry.1 { return false }
+        for r in rings {
+            if r.len() < 3u64 { return false }
+        }
+        true
+    }
+}

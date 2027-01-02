@@ -145,3 +145,74 @@ test "verify_property_glucose_roundtrip" {
         std.f64.abs(rt - x) < 1e-9
     }
 }
+
+test "medunits_nan_inf_boundaries_and_ledd_matrix" {
+    let nan = 0.0 / 0.0
+    let pinf = 1.0 / 0.0
+    let ninf = -1.0 / 0.0
+
+    // Non-finite inputs fail closed across all clinical calculators
+    let bmi_nan = try { let _ = bmi_kg_m2(Kg { val: nan }, Cm { val: 170.0 })?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let bmi_inf = try { let _ = bmi_kg_m2(Kg { val: 70.0 }, Cm { val: pinf })?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let rr_ninf = try { let _ = rr_interval(Bpm { val: ninf })?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let egfr_nan = try { let _ = ckd_epi_2021_egfr(MgPerDl { val: nan }, 50.0, .Female)?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let meld_inf = try { let _ = meld_3_0(.Male, MgPerDl { val: pinf }, 1.2, MgPerDl { val: 1.0 }, 135.0, 3.5)?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let qtc_nan = try { let _ = qtc_all(Ms { val: 400.0 }, Bpm { val: nan })?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    assert bmi_nan && bmi_inf && rr_ninf && egfr_nan && meld_inf && qtc_nan
+
+    // Age and range boundaries for CKD-EPI 2021 and QTc
+    let age_lo = try { let _ = ckd_epi_2021_egfr(MgPerDl { val: 1.0 }, 17.99, .Male)?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let age_hi = try { let _ = ckd_epi_2021_egfr(MgPerDl { val: 1.0 }, 120.01, .Female)?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let _ = ckd_epi_2021_egfr(MgPerDl { val: 1.0 }, 18.0, .Male)?
+    let _ = ckd_epi_2021_egfr(MgPerDl { val: 1.0 }, 120.0, .Female)?
+    assert age_lo && age_hi
+
+    let hr_lo = try { let _ = qtc_all(Ms { val: 400.0 }, Bpm { val: 19.9 })?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let hr_hi = try { let _ = qtc_all(Ms { val: 400.0 }, Bpm { val: 300.1 })?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let qt_hi = try { let _ = qtc_all(Ms { val: 1500.1 }, Bpm { val: 60.0 })?; false } catch { MedUnitError.OutOfRange { .. } => true, MedUnitError.InvalidInput { .. } => false }
+    let _ = qtc_all(Ms { val: 1500.0 }, Bpm { val: 20.0 })?
+    let _ = qtc_all(Ms { val: 300.0 }, Bpm { val: 300.0 })?
+    assert hr_lo && hr_hi && qt_hi
+
+    // LEDD case/whitespace normalization and 0 mg istradefylline edge case
+    let zero_ist: Vec<LeddItem> = [LeddItem { drug: " istradefylline ", mg_per_day: 0.0 }]
+    let z_res = compute_ledd(zero_ist.view_of())?
+    assert std.f64.abs(z_res.total_ledd_mg - 0.0) < 1e-9
+
+    let full_combo: Vec<LeddItem> = [
+        LeddItem { drug: "  STALEVO ", mg_per_day: 300.0 },          // 300 * 1.33 = 399
+        LeddItem { drug: "levodopa_opicapone", mg_per_day: 100.0 }, // 100 * 1.5  = 150 (LD subtotal = 549)
+        LeddItem { drug: "rotigotine", mg_per_day: 4.0 },           // 4 * 30     = 120
+        LeddItem { drug: "ropinirole", mg_per_day: 6.0 },           // 6 * 20     = 120
+        LeddItem { drug: "selegiline_sublingual", mg_per_day: 1.25 }, // 1.25 * 80 = 100
+        LeddItem { drug: "amantadine", mg_per_day: 200.0 },         // 200 * 1    = 200
+        LeddItem { drug: "apomorphine", mg_per_day: 10.0 },         // 10 * 10    = 100
+        LeddItem { drug: "istradefylline", mg_per_day: 20.0 },      // +0.2 * 549 = 109.8
+    ]
+    let fc_res = compute_ledd(full_combo.view_of())?
+    assert std.f64.abs(fc_res.total_ledd_mg - 1298.8) < 1e-6
+
+    // Cholesterol roundtrip and creatinine/bilirubin SI conversion
+    let chol_rt = cholesterol_mgdl_to_mmol(cholesterol_mmol_to_mgdl(MmolPerL { val: 6.2 })).val
+    assert std.f64.abs(chol_rt - 6.2) < 1e-9
+    assert std.f64.abs(creatinine_mgdl_to_umol(MgPerDl { val: 1.0 }) - 88.42) < 1e-9
+    assert std.f64.abs(bilirubin_mgdl_to_umol(MgPerDl { val: 1.0 }) - 17.104) < 1e-9
+}
+
+test "verify_property_qtc_monotone_in_hr_and_qt" {
+    verify.property(.{ seed: 202614u64, trials: 150u64, name: "qtc_monotone" }) { mut t =>
+        let qt1 = 300.0 + t.pick(250u64).to_f64()
+        let qt2 = qt1 + 10.0 + t.pick(100u64).to_f64()
+        let hr1 = 40.0 + t.pick(100u64).to_f64()
+        let hr2 = hr1 + 5.0 + t.pick(60u64).to_f64()
+        let q1 = qtc_all(Ms { val: qt1 }, Bpm { val: hr1 }) catch { MedUnitError.OutOfRange { .. } => return false, MedUnitError.InvalidInput { .. } => return false }
+        let q2 = qtc_all(Ms { val: qt1 }, Bpm { val: hr2 }) catch { MedUnitError.OutOfRange { .. } => return false, MedUnitError.InvalidInput { .. } => return false }
+        let q3 = qtc_all(Ms { val: qt2 }, Bpm { val: hr1 }) catch { MedUnitError.OutOfRange { .. } => return false, MedUnitError.InvalidInput { .. } => return false }
+        q2.bazett_ms.val > q1.bazett_ms.val
+            && q2.fridericia_ms.val > q1.fridericia_ms.val
+            && q2.hodges_ms.val > q1.hodges_ms.val
+            && q3.bazett_ms.val > q1.bazett_ms.val
+            && q3.fridericia_ms.val > q1.fridericia_ms.val
+            && q3.hodges_ms.val > q1.hodges_ms.val
+    }
+}

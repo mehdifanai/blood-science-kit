@@ -294,6 +294,12 @@ pub fn normalize_spdi(pos0_in: u64, deleted_in: str, inserted_in: str) -> SpdiVa
     if pos0 > seq_len || del.len() > seq_len - pos0 {
         fail .OutOfBounds { detail: "variant interval exceeds reference sequence length" }
     }
+    if del.len() > 0u64 {
+        let actual = ref_slice(pos0, pos0 + del.len())?
+        if del != actual {
+            fail .SyntaxError { detail: "deleted sequence '$del' does not match reference '$actual' at pos0=$pos0" }
+        }
+    }
     // Step 1: Trim identical suffixes and left-roll whenever both share the trailing base or one becomes empty.
     while true {
         let dl = del.len()
@@ -352,8 +358,9 @@ priv fn ref_slice(start0: u64, end0: u64) -> str needs { RefSeqCap } fails { Hgv
         let .Some(b) = RefSeqCap.base_at(i) else {
             fail .OutOfBounds { detail: "missing base at $i" }
         }
-        if b < 128u8 {
-            std.text.push_byte(mut s, b)
+        let ub = std.text.ascii_upper(b)
+        if ub < 128u8 {
+            std.text.push_byte(mut s, ub)
         }
     }
     s
@@ -387,6 +394,9 @@ pub fn hgvs_to_spdi(v: HgvsVariant) -> SpdiVariant needs { RefSeqCap } fails { H
             normalize_spdi(p0, actual, "")?
         }
         .Ins => {
+            if v.pos_end <= v.pos_start || (v.pos_end - v.pos_start) != 1u64 {
+                fail .SyntaxError { detail: "HGVS insertion requires two adjacent positions (e.g. c.5_6ins...)" }
+            }
             if v.pos_start > RefSeqCap.seq_len() {
                 fail .OutOfBounds { detail: "insertion position exceeds reference sequence length" }
             }
