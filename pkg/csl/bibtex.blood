@@ -1,0 +1,623 @@
+namespace blood_csl
+
+priv fn is_bib_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_bib_ident(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || (b >= 48u8 && b <= 57u8)
+        || b == 95u8 // '_'
+        || b == 45u8 // '-'
+        || b == 58u8 // ':'
+}
+
+priv fn latin_diacritic(accent: u8, base: u8) -> str {
+    match accent {
+        39u8 => match base { // acute '\''
+            97u8 => "á"
+            101u8 => "é"
+            105u8 => "í"
+            111u8 => "ó"
+            117u8 => "ú"
+            121u8 => "ý"
+            65u8 => "Á"
+            69u8 => "É"
+            73u8 => "Í"
+            79u8 => "Ó"
+            85u8 => "Ú"
+            89u8 => "Ý"
+            _ => ""
+        }
+        96u8 => match base { // grave '`'
+            97u8 => "à"
+            101u8 => "è"
+            105u8 => "ì"
+            111u8 => "ò"
+            117u8 => "ù"
+            65u8 => "À"
+            69u8 => "È"
+            73u8 => "Ì"
+            79u8 => "Ò"
+            85u8 => "Ù"
+            _ => ""
+        }
+        34u8 => match base { // umlaut '"'
+            97u8 => "ä"
+            101u8 => "ë"
+            105u8 => "ï"
+            111u8 => "ö"
+            117u8 => "ü"
+            121u8 => "ÿ"
+            65u8 => "Ä"
+            69u8 => "Ë"
+            73u8 => "Ï"
+            79u8 => "Ö"
+            85u8 => "Ü"
+            _ => ""
+        }
+        94u8 => match base { // circumflex '^'
+            97u8 => "â"
+            101u8 => "ê"
+            105u8 => "î"
+            111u8 => "ô"
+            117u8 => "û"
+            65u8 => "Â"
+            69u8 => "Ê"
+            73u8 => "Î"
+            79u8 => "Ô"
+            85u8 => "Û"
+            _ => ""
+        }
+        126u8 => match base { // tilde '~'
+            110u8 => "ñ"
+            78u8 => "Ñ"
+            97u8 => "ã"
+            65u8 => "Ã"
+            111u8 => "õ"
+            79u8 => "Õ"
+            _ => ""
+        }
+        99u8 => match base { // cedilla 'c'
+            99u8 => "ç"
+            67u8 => "Ç"
+            _ => ""
+        }
+        _ => ""
+    }
+}
+
+priv fn collapse_ws_trim(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    let prev_ws = true
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if is_bib_ws(b) {
+            if !prev_ws {
+                buf.push_byte(32u8)
+                prev_ws = true
+            }
+        } else {
+            buf.push_byte(b)
+            prev_ws = false
+        }
+    }
+    let out = buf.to_str() catch { std.Malformed { .. } => s.clone() }
+    out.trim()
+}
+
+/// Decode common LaTeX diacritics (`{\"o}`, `{\'e}`, `{\`a}`, `\~n`, `\c{c}`, `\^e`, `\ss`, `\o`, `\aa`)
+/// and strip protective grouping braces while preserving UTF-8 bytes verbatim.
+pub fn decode_latex_diacritics(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 92u8 && i + 1u64 < n { // '\'
+            let nb = s.byte(i + 1u64)
+            if nb == 34u8 || nb == 39u8 || nb == 96u8 || nb == 94u8 || nb == 126u8 {
+                let p = i + 2u64
+                if p < n && s.byte(p) == 123u8 { // '{'
+                    if p + 2u64 < n && s.byte(p + 2u64) == 125u8 {
+                        let mapped = latin_diacritic(nb, s.byte(p + 1u64))
+                        if !mapped.is_empty() {
+                            buf.push_str(mapped)
+                            i = p + 3u64
+                            continue
+                        }
+                    } else if p + 3u64 < n && s.byte(p + 1u64) == 92u8 && s.byte(p + 2u64) == 105u8 && s.byte(p + 3u64) == 125u8 {
+                        // e.g. \'{\i}
+                        let mapped = latin_diacritic(nb, 105u8)
+                        if !mapped.is_empty() {
+                            buf.push_str(mapped)
+                            i = p + 4u64
+                            continue
+                        }
+                    }
+                } else if p + 1u64 < n && s.byte(p) == 92u8 && s.byte(p + 1u64) == 105u8 {
+                    let mapped = latin_diacritic(nb, 105u8)
+                    if !mapped.is_empty() {
+                        buf.push_str(mapped)
+                        i = p + 2u64
+                        continue
+                    }
+                } else if p < n {
+                    let mapped = latin_diacritic(nb, s.byte(p))
+                    if !mapped.is_empty() {
+                        buf.push_str(mapped)
+                        i = p + 1u64
+                        continue
+                    }
+                }
+            } else if nb == 99u8 { // \c{c} or \c c
+                let p = i + 2u64
+                if p + 2u64 < n && s.byte(p) == 123u8 && s.byte(p + 2u64) == 125u8 {
+                    let mapped = latin_diacritic(99u8, s.byte(p + 1u64))
+                    if !mapped.is_empty() {
+                        buf.push_str(mapped)
+                        i = p + 3u64
+                        continue
+                    }
+                } else if p + 1u64 < n && s.byte(p) == 32u8 {
+                    let mapped = latin_diacritic(99u8, s.byte(p + 1u64))
+                    if !mapped.is_empty() {
+                        buf.push_str(mapped)
+                        i = p + 2u64
+                        continue
+                    }
+                }
+            } else if nb == 38u8 || nb == 37u8 || nb == 35u8 || nb == 95u8 || nb == 123u8 || nb == 125u8 {
+                buf.push_byte(nb)
+                i += 2u64
+                continue
+            } else if nb == 115u8 && i + 2u64 < n && s.byte(i + 2u64) == 115u8 { // \ss
+                let next_ok = i + 3u64 >= n || !((s.byte(i + 3u64) >= 65u8 && s.byte(i + 3u64) <= 90u8) || (s.byte(i + 3u64) >= 97u8 && s.byte(i + 3u64) <= 122u8))
+                if next_ok {
+                    buf.push_str("ß")
+                    i += 3u64
+                    continue
+                }
+            } else if nb == 97u8 && i + 2u64 < n && s.byte(i + 2u64) == 97u8 { // \aa
+                let next_ok = i + 3u64 >= n || !((s.byte(i + 3u64) >= 65u8 && s.byte(i + 3u64) <= 90u8) || (s.byte(i + 3u64) >= 97u8 && s.byte(i + 3u64) <= 122u8))
+                if next_ok {
+                    buf.push_str("å")
+                    i += 3u64
+                    continue
+                }
+            } else if nb == 65u8 && i + 2u64 < n && s.byte(i + 2u64) == 65u8 { // \AA
+                let next_ok = i + 3u64 >= n || !((s.byte(i + 3u64) >= 65u8 && s.byte(i + 3u64) <= 90u8) || (s.byte(i + 3u64) >= 97u8 && s.byte(i + 3u64) <= 122u8))
+                if next_ok {
+                    buf.push_str("Å")
+                    i += 3u64
+                    continue
+                }
+            } else if nb == 111u8 && (i + 2u64 >= n || !((s.byte(i + 2u64) >= 65u8 && s.byte(i + 2u64) <= 90u8) || (s.byte(i + 2u64) >= 97u8 && s.byte(i + 2u64) <= 122u8))) { // \o
+                buf.push_str("ø")
+                i += 2u64
+                continue
+            } else if nb == 79u8 && (i + 2u64 >= n || !((s.byte(i + 2u64) >= 65u8 && s.byte(i + 2u64) <= 90u8) || (s.byte(i + 2u64) >= 97u8 && s.byte(i + 2u64) <= 122u8))) { // \O
+                buf.push_str("Ø")
+                i += 2u64
+                continue
+            }
+            buf.push_byte(b)
+            i += 1u64
+        } else if b == 123u8 || b == 125u8 {
+            // Drop unescaped grouping braces
+            i += 1u64
+        } else {
+            buf.push_byte(b)
+            i += 1u64
+        }
+    }
+    let decoded = buf.to_str() catch { std.Malformed { .. } => s.clone() }
+    collapse_ws_trim(decoded)
+}
+
+priv fn normalize_bibtex_pages(raw: str) -> str {
+    let cleaned = collapse_ws_trim(raw)
+    let buf = std.bytes.Bytes.with_capacity(cleaned.len())
+    let n = cleaned.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = cleaned.byte(i)
+        if b == 45u8 { // '-'
+            while i < n && cleaned.byte(i) == 45u8 { i += 1u64 }
+            buf.push_byte(45u8)
+        } else if b == 0xE2u8 && i + 2u64 < n && cleaned.byte(i + 1u64) == 0x80u8 && (cleaned.byte(i + 2u64) == 0x93u8 || cleaned.byte(i + 2u64) == 0x94u8) {
+            // en-dash or em-dash -> '-'
+            buf.push_byte(45u8)
+            i += 3u64
+        } else {
+            buf.push_byte(b)
+            i += 1u64
+        }
+    }
+    buf.to_str() catch { std.Malformed { .. } => cleaned }
+}
+
+priv fn split_bibtex_authors(raw: str) -> Vec<Author> {
+    let authors: Vec<Author> = []
+    let n = raw.len()
+    let depth: i64 = 0i64
+    let seg_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b = raw.byte(i)
+        if b == 92u8 && i + 1u64 < n {
+            i += 2u64
+            continue
+        }
+        if b == 123u8 { depth += 1i64; i += 1u64; continue }
+        if b == 125u8 { if depth > 0i64 { depth -= 1i64 }; i += 1u64; continue }
+        if depth == 0i64 && i + 5u64 <= n && is_bib_ws(b) && is_bib_ws(raw.byte(i + 4u64)) {
+            let b1 = std.text.ascii_lower(raw.byte(i + 1u64))
+            let b2 = std.text.ascii_lower(raw.byte(i + 2u64))
+            let b3 = std.text.ascii_lower(raw.byte(i + 3u64))
+            if b1 == 97u8 && b2 == 110u8 && b3 == 100u8 { // 'and'
+                let part = raw[seg_start..i].trim()
+                if !part.is_empty() {
+                    authors.push(parse_single_bibtex_author(part))
+                }
+                i += 5u64
+                seg_start = i
+                continue
+            }
+        }
+        i += 1u64
+    }
+    let last = raw[seg_start..n].trim()
+    if !last.is_empty() {
+        authors.push(parse_single_bibtex_author(last))
+    }
+    authors
+}
+
+priv fn parse_single_bibtex_author(raw: str) -> Author {
+    let cleaned = decode_latex_diacritics(raw)
+    if cleaned.is_empty() {
+        return Author { family: "", given: "" }
+    }
+    let comma_opt: Option<u64> = try { .Some(cleaned.find(",")?) } catch { NotFound {} => .None }
+    if comma_opt is .Some(cp) {
+        let fam = cleaned[0u64..cp].trim()
+        let giv = cleaned[cp + 1u64..cleaned.len()].trim()
+        // Handle "von Last, Jr, First" cleanly by taking text after last comma as given
+        let c2_opt: Option<u64> = try { .Some(giv.find(",")?) } catch { NotFound {} => .None }
+        if c2_opt is .Some(cp2) {
+            let jr = giv[0u64..cp2].trim()
+            let first = giv[cp2 + 1u64..giv.len()].trim()
+            let full_fam = if jr.is_empty() { fam } else { "$fam $jr" }
+            return Author { family: full_fam, given: first }
+        }
+        return Author { family: fam, given: giv }
+    }
+    // "First Middle Last"
+    let toks = cleaned.split(" ")
+    let non_empty: Vec<str> = []
+    for tk in toks {
+        let t = tk.trim()
+        if !t.is_empty() { non_empty.push(t) }
+    }
+    if non_empty.is_empty() {
+        return Author { family: "", given: "" }
+    }
+    if non_empty.len() == 1u64 {
+        return Author { family: non_empty[0u64].clone(), given: "" }
+    }
+    let fam = non_empty[non_empty.len() - 1u64].clone()
+    let giv: str = ""
+    for j in 0u64..(non_empty.len() - 1u64) {
+        if j > 0u64 { giv.push(" ") }
+        giv.push(non_empty[j])
+    }
+    Author { family: fam, given: giv }
+}
+
+priv fn bibtex_entry_type_to_csl(entry_type: str) -> str {
+    match std.text.ascii_lower_str(entry_type) {
+        "article" => "article-journal"
+        "book" => "book"
+        "inproceedings" | "conference" => "paper-conference"
+        "misc" => "document"
+        _ => "document"
+    }
+}
+
+priv fn parse_bibtex_body(body: str, rec: CitationRecord) -> CitationRecord {
+    let r = rec.clone()
+    let n = body.len()
+    let i: u64 = 0u64
+    let is_inproceedings = r.rec_type == "paper-conference"
+    let has_journal = false
+    while i < n {
+        while i < n && (is_bib_ws(body.byte(i)) || body.byte(i) == 44u8) { i += 1u64 }
+        if i >= n { break }
+        let k_start = i
+        while i < n && is_bib_ident(body.byte(i)) { i += 1u64 }
+        if i == k_start {
+            // Skip unexpected character safely
+            i += 1u64
+            continue
+        }
+        let field_name = std.text.ascii_lower_str(body[k_start..i].clone())
+        while i < n && is_bib_ws(body.byte(i)) { i += 1u64 }
+        if i >= n || body.byte(i) != 61u8 { // '='
+            // Advance to next comma
+            while i < n && body.byte(i) != 44u8 { i += 1u64 }
+            continue
+        }
+        i += 1u64
+        while i < n && is_bib_ws(body.byte(i)) { i += 1u64 }
+        if i >= n { break }
+
+        let raw_val = ""
+        let vb = body.byte(i)
+        if vb == 123u8 { // '{...}'
+            i += 1u64
+            let v_start = i
+            let depth: i64 = 1i64
+            while i < n && depth > 0i64 {
+                let c = body.byte(i)
+                if c == 92u8 && i + 1u64 < n {
+                    i += 2u64
+                    continue
+                }
+                if c == 123u8 { depth += 1i64 }
+                else if c == 125u8 { depth -= 1i64 }
+                i += 1u64
+            }
+            if depth != 0i64 { break }
+            raw_val = body[v_start..i - 1u64].clone()
+        } else if vb == 34u8 { // '"..."'
+            i += 1u64
+            let v_start = i
+            let depth: i64 = 0i64
+            let closed = false
+            while i < n {
+                let c = body.byte(i)
+                if c == 92u8 && i + 1u64 < n {
+                    i += 2u64
+                    continue
+                }
+                if c == 123u8 { depth += 1i64 }
+                else if c == 125u8 { if depth > 0i64 { depth -= 1i64 } }
+                else if c == 34u8 && depth == 0i64 {
+                    raw_val = body[v_start..i].clone()
+                    i += 1u64
+                    closed = true
+                    break
+                }
+                i += 1u64
+            }
+            if !closed { break }
+        } else {
+            let v_start = i
+            while i < n && !is_bib_ws(body.byte(i)) && body.byte(i) != 44u8 && body.byte(i) != 125u8 {
+                i += 1u64
+            }
+            raw_val = body[v_start..i].clone()
+        }
+
+        // Skip trailing whitespace and optional comma
+        while i < n && is_bib_ws(body.byte(i)) { i += 1u64 }
+        if i < n && body.byte(i) == 44u8 { i += 1u64 }
+
+        match field_name {
+            "author" => {
+                r.authors = split_bibtex_authors(raw_val)
+            }
+            "title" => {
+                r.title = decode_latex_diacritics(raw_val)
+            }
+            "journal" => {
+                r.journal = decode_latex_diacritics(raw_val)
+                has_journal = !r.journal.is_empty()
+            }
+            "booktitle" => {
+                if !has_journal || is_inproceedings {
+                    r.journal = decode_latex_diacritics(raw_val)
+                }
+            }
+            "volume" => {
+                r.volume = decode_latex_diacritics(raw_val)
+            }
+            "number" => {
+                r.issue = decode_latex_diacritics(raw_val)
+            }
+            "pages" => {
+                r.page = normalize_bibtex_pages(decode_latex_diacritics(raw_val))
+            }
+            "year" => {
+                r.year = decode_latex_diacritics(raw_val)
+            }
+            "doi" => {
+                r.doi = decode_latex_diacritics(raw_val)
+            }
+            "issn" => {
+                r.issn = decode_latex_diacritics(raw_val)
+            }
+            "isbn" => {
+                r.isbn = decode_latex_diacritics(raw_val)
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// Parse BibTeX text (`@article`, `@book`, `@inproceedings`, `@misc`) into `CitationRecord`s.
+pub fn parse_bibtex(raw: str) -> Vec<CitationRecord> {
+    let clean = strip_bom(raw)
+    let out: Vec<CitationRecord> = []
+    let n = clean.len()
+    let i: u64 = 0u64
+    while i < n {
+        let at_opt: Option<u64> = try { .Some(clean.find_from("@", i)?) } catch { NotFound {} => .None }
+        let .Some(at_pos) = at_opt else { break }
+        let p = at_pos + 1u64
+        while p < n && is_bib_ws(clean.byte(p)) { p += 1u64 }
+        let t_start = p
+        while p < n && is_bib_ident(clean.byte(p)) { p += 1u64 }
+        if p == t_start {
+            i = at_pos + 1u64
+            continue
+        }
+        let entry_type = std.text.ascii_lower_str(clean[t_start..p].clone())
+        while p < n && is_bib_ws(clean.byte(p)) { p += 1u64 }
+        if p >= n || clean.byte(p) != 123u8 { // '{'
+            i = p + 1u64
+            continue
+        }
+        p += 1u64
+        let body_start = p
+        let depth: i64 = 1i64
+        let in_quote = false
+        while p < n && depth > 0i64 {
+            let c = clean.byte(p)
+            if c == 92u8 && p + 1u64 < n {
+                p += 2u64
+                continue
+            }
+            if c == 34u8 && depth == 1i64 {
+                in_quote = !in_quote
+            } else if !in_quote {
+                if c == 123u8 { depth += 1i64 }
+                else if c == 125u8 { depth -= 1i64 }
+            }
+            p += 1u64
+        }
+        if depth != 0i64 {
+            // Unclosed entry; stop without panicking
+            break
+        }
+        let full_body = clean[body_start..p - 1u64]
+        i = p
+        match entry_type {
+            "article" | "book" | "inproceedings" | "conference" | "misc" => {}
+            _ => continue
+        }
+        let comma_opt: Option<u64> = try { .Some(full_body.find(",")?) } catch { NotFound {} => .None }
+        let (cite_key, fields_body) = if comma_opt is .Some(cp) {
+            (full_body[0u64..cp].trim(), full_body[cp + 1u64..full_body.len()].clone())
+        } else {
+            (full_body.trim(), "")
+        }
+        let rec_id = if !cite_key.is_empty() {
+            cite_key
+        } else {
+            "bib-${out.len() + 1u64}"
+        }
+        let rec = empty_record(rec_id)
+        rec.rec_type = bibtex_entry_type_to_csl(entry_type)
+        out.push(parse_bibtex_body(fields_body, rec))
+    }
+    out
+}
+
+priv fn escape_bibtex_value(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 123u8 || b == 125u8 {
+            buf.push_byte(92u8)
+            buf.push_byte(b)
+        } else {
+            buf.push_byte(b)
+        }
+    }
+    buf.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn sanitize_bibtex_key(raw: str, idx: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if is_bib_ident(b) {
+            buf.push_byte(b)
+        }
+    }
+    let k = buf.to_str() catch { std.Malformed { .. } => "ref$idx" }
+    if k.is_empty() { "ref$idx" } else { k }
+}
+
+priv fn format_bibtex_pages(page: str) -> str {
+    let p = page.trim()
+    if p.contains("--") { return p }
+    let buf = std.bytes.Bytes.with_capacity(p.len() + 4u64)
+    let n = p.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = p.byte(i)
+        if b == 45u8 {
+            buf.push_str("--")
+            while i < n && p.byte(i) == 45u8 { i += 1u64 }
+        } else {
+            buf.push_byte(b)
+            i += 1u64
+        }
+    }
+    buf.to_str() catch { std.Malformed { .. } => p }
+}
+
+/// Export `CitationRecord`s as formatted BibTeX entries (`@article`, `@book`, `@inproceedings`, `@misc`).
+pub fn export_bibtex(records: [CitationRecord]) -> str {
+    let out: str = ""
+    for i in 0u64..records.len() {
+        if i > 0u64 { out.push("\n\n") }
+        let r = records[i]
+        let btype = match r.rec_type {
+            "article-journal" | "JOUR" => "article"
+            "book" | "BOOK" => "book"
+            "paper-conference" | "CONF" => "inproceedings"
+            _ => "misc"
+        }
+        let key = sanitize_bibtex_key(r.id, i + 1u64)
+        out.push("@$btype{$key")
+        if r.authors.len() > 0u64 {
+            out.push(",\n  author = {")
+            for ai in 0u64..r.authors.len() {
+                if ai > 0u64 { out.push(" and ") }
+                let a = r.authors[ai]
+                out.push(escape_bibtex_value(a.family))
+                if !a.given.is_empty() {
+                    out.push(", ")
+                    out.push(escape_bibtex_value(a.given))
+                }
+            }
+            out.push("}")
+        }
+        if !r.title.is_empty() {
+            out.push(",\n  title = {${escape_bibtex_value(r.title)}}")
+        }
+        if !r.journal.is_empty() {
+            let jkey = if btype == "inproceedings" { "booktitle" } else { "journal" }
+            out.push(",\n  $jkey = {${escape_bibtex_value(r.journal)}}")
+        }
+        if !r.year.is_empty() {
+            out.push(",\n  year = {${escape_bibtex_value(r.year)}}")
+        }
+        if !r.volume.is_empty() {
+            out.push(",\n  volume = {${escape_bibtex_value(r.volume)}}")
+        }
+        if !r.issue.is_empty() {
+            out.push(",\n  number = {${escape_bibtex_value(r.issue)}}")
+        }
+        if !r.page.is_empty() {
+            out.push(",\n  pages = {${escape_bibtex_value(format_bibtex_pages(r.page))}}")
+        }
+        if !r.doi.is_empty() {
+            out.push(",\n  doi = {${escape_bibtex_value(r.doi)}}")
+        }
+        if !r.issn.is_empty() {
+            out.push(",\n  issn = {${escape_bibtex_value(r.issn)}}")
+        }
+        if !r.isbn.is_empty() {
+            out.push(",\n  isbn = {${escape_bibtex_value(r.isbn)}}")
+        }
+        out.push("\n}")
+    }
+    out
+}

@@ -431,3 +431,163 @@ test "verify_property_sssr_cyclomatic_exact" {
         true
     }
 }
+
+test "regression_cationic_pyridinium_n_plus_and_p_plus_kekulize" {
+    // Codex #5121137350: degree-2 hydrogen-free cationic [n+]1ccccc1 and [p+]1ccccc1 kekulize to 3 double bonds
+    let py_cat = parse_smiles("[n+]1ccccc1")?
+    let pyc_dbl: u64 = 0u64
+    for b in kekulize(py_cat).bonds { if b.order == .Double { pyc_dbl += 1u64 } }
+    assert pyc_dbl == 3u64
+
+    let ph_cat = parse_smiles("[p+]1ccccc1")?
+    let phc_dbl: u64 = 0u64
+    for b in kekulize(ph_cat).bonds { if b.order == .Double { phc_dbl += 1u64 } }
+    assert phc_dbl == 3u64
+
+    // Anionic [p-]1cccc1 and [n-]1cccc1 still remain lone-pair donors (2 double bonds)
+    let pl = parse_smiles("[p-]1cccc1")?
+    let pl_d: u64 = 0u64
+    for b in kekulize(pl).bonds { if b.order == .Double { pl_d += 1u64 } }
+    assert pl_d == 2u64
+
+    let nl = parse_smiles("[n-]1cccc1")?
+    let nl_d: u64 = 0u64
+    for b in kekulize(nl).bonds { if b.order == .Double { nl_d += 1u64 } }
+    assert nl_d == 2u64
+}
+
+test "rdbe_and_element_mass_pct" {
+    let benz = parse_smiles("c1ccccc1")?
+    assert std.f64.abs(rdbe(benz) - 4.0) < 1e-9
+    let pct_b = element_mass_pct(benz)
+    let sum_b = 0.0
+    for item in pct_b { sum_b += item.1 }
+    assert std.f64.abs(sum_b - 100.0) < 1e-6
+
+    let aspirin = parse_smiles("CC(=O)Oc1ccccc1C(=O)O")?
+    assert std.f64.abs(rdbe(aspirin) - 6.0) < 1e-9
+
+    let caff = parse_smiles("Cn1cnc2c1c(=O)n(C)c(=O)n2C")?
+    assert std.f64.abs(rdbe(caff) - 6.0) < 1e-9
+
+    let json_asp = analyze_json("{\"smiles\":\"CC(=O)Oc1ccccc1C(=O)O\"}")
+    assert json_asp.contains("\"ok\":true")
+    assert json_asp.contains("\"rdbe\":6")
+    assert json_asp.contains("\"element_mass_pct\":")
+}
+
+test "stoichiometry_formula_hydrates_and_parentheses" {
+    let ca = parse_formula("Ca(OH)2")?
+    assert (ca.counts.lookup("Ca") ?? 0u64) == 1u64
+    assert (ca.counts.lookup("O") ?? 0u64) == 2u64
+    assert (ca.counts.lookup("H") ?? 0u64) == 2u64
+    assert std.f64.abs(ca.mol_weight - 74.09188) < 1e-2
+
+    let fe2 = parse_formula("Fe2(SO4)3")?
+    assert (fe2.counts.lookup("Fe") ?? 0u64) == 2u64
+    assert (fe2.counts.lookup("S") ?? 0u64) == 3u64
+    assert (fe2.counts.lookup("O") ?? 0u64) == 12u64
+
+    let cu = parse_formula("CuSO4*5H2O")?
+    assert (cu.counts.lookup("Cu") ?? 0u64) == 1u64
+    assert (cu.counts.lookup("S") ?? 0u64) == 1u64
+    assert (cu.counts.lookup("O") ?? 0u64) == 9u64
+    assert (cu.counts.lookup("H") ?? 0u64) == 10u64
+    assert std.f64.abs(cu.mol_weight - 249.6804) < 0.05
+
+    let fj = analyze_json("{\"formula\":\"CuSO4*5H2O\"}")
+    assert fj.contains("\"ok\":true")
+    assert fj.contains("\"mode\":\"formula\"")
+    assert fj.contains("\"element_mass_pct\":")
+}
+
+test "stoichiometry_balance_atom_conservation_and_limiting_reagent" {
+    let rx = balance_reaction("FeS2 + O2 -> Fe2O3 + SO2", [], 0u64)?
+    assert rx.balanced == "4 FeS2 + 11 O2 -> 2 Fe2O3 + 8 SO2"
+    assert rx.coefficients.len() == 4u64
+    assert rx.coefficients[0u64] == 4u64
+    assert rx.coefficients[1u64] == 11u64
+    assert rx.coefficients[2u64] == 2u64
+    assert rx.coefficients[3u64] == 8u64
+    assert rx.atom_economy_pct > 30.0 && rx.atom_economy_pct < 50.0
+
+    assert check_atom_conservation("4 FeS2 + 11 O2 -> 2 Fe2O3 + 8 SO2")?
+    assert !(check_atom_conservation("FeS2 + O2 -> Fe2O3 + SO2")?)
+
+    // Combustion & limiting reagent: 2 H2 + O2 -> 2 H2O with 4.0g H2 and 64.0g O2 -> H2 is limiting (~35.7g H2O)
+    let grams: Vec<f64> = [4.0, 64.0]
+    let h2o = balance_reaction("H2 + O2 -> H2O", grams.view_of(), 0u64)?
+    assert h2o.balanced == "2 H2 + O2 -> 2 H2O"
+    assert std.f64.abs(h2o.atom_economy_pct - 100.0) < 1e-6
+    assert h2o.has_yields
+    assert h2o.limiting_reagent == "H2"
+    assert std.f64.abs(h2o.theoretical_yields_g[0u64] - 35.7478) < 0.1
+    assert h2o.excess_remaining_g[0u64] < 1e-9
+    assert h2o.excess_remaining_g[1u64] > 30.0
+
+    // Reject unbalanceable, empty, and non-ASCII reactions
+    let r_unbal = try { let _ = balance_reaction("Fe + O2 -> Fe2O3 + H2O", [], 0u64)?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert r_unbal
+    let r_empty = try { let _ = balance_reaction("   ", [], 0u64)?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert r_empty
+    let r_nonascii = try { let _ = balance_reaction("FeS2 + O2 → Fe2O3 + SO2", [], 0u64)?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert r_nonascii
+
+    let j = analyze_json("{\"reaction\":\"FeS2 + O2 -> Fe2O3 + SO2\",\"reactant_grams\":[240.0,100.0]}")
+    assert j.contains("\"ok\":true")
+    assert j.contains("\"balanced\":\"4 FeS2 + 11 O2 -> 2 Fe2O3 + 8 SO2\"")
+    assert j.contains("\"coefficients\":[4,11,2,8]")
+    assert j.contains("\"limiting_reagent\":\"O2\"")
+}
+
+test "verify_property_reaction_mass_conservation" {
+    let rxns: Vec<str> = [
+        "H2 + O2 -> H2O",
+        "FeS2 + O2 -> Fe2O3 + SO2",
+        "C3H8 + O2 -> CO2 + H2O",
+        "N2 + H2 -> NH3",
+        "Al + O2 -> Al2O3",
+        "KClO3 -> KCl + O2",
+    ]
+    verify.property(.{ seed: 202663u64, trials: 60u64, name: "stoich_mass_conservation" }) { mut t =>
+        let r = rxns[t.pick(rxns.len())]
+        let res = balance_reaction(r, [], 0u64) catch {
+            MolError.SyntaxError { .. } => return false
+            MolError.InvalidValence { .. } => return false
+            MolError.UnsupportedElement { .. } => return false
+        }
+        let g1 = (t.pick(50u64) + 1u64).to_f64() * 2.5
+        let grams: Vec<f64> = []
+        for _ in 0u64..res.reactants.len() {
+            grams.push((t.pick(50u64) + 1u64).to_f64() * 2.5 + g1 * 0.1)
+        }
+        let yres = balance_reaction(r, grams.view_of(), 0u64) catch {
+            MolError.SyntaxError { .. } => return false
+            MolError.InvalidValence { .. } => return false
+            MolError.UnsupportedElement { .. } => return false
+        }
+        let sum_in = 0.0
+        for g in grams { sum_in += g }
+        let sum_out = 0.0
+        for y in yres.theoretical_yields_g { sum_out += y }
+        for ex in yres.excess_remaining_g { sum_out += ex }
+        let conserved = try { check_atom_conservation(yres.balanced)? } catch {
+            MolError.SyntaxError { .. } => false
+            MolError.InvalidValence { .. } => false
+            MolError.UnsupportedElement { .. } => false
+        }
+        std.f64.abs(sum_in - sum_out) < 1e-6 && conserved
+    }
+}

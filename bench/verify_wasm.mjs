@@ -30,6 +30,12 @@ const requiredExports = [
   "csl_format",
   "mavlink_verify",
   "medunits_eval",
+  "spectra_analyze",
+  "cif_analyze",
+  "phylo_analyze",
+  "orbit_propagate",
+  "kinetics_fit",
+  "metrology_eval",
 ];
 for (const name of requiredExports) {
   if (typeof inst.exports[name] !== "function") {
@@ -277,6 +283,78 @@ const cdiscHourIso = callExport("cdisc_inspect", {
   ],
 });
 
+// 7-12: v0.2.0 expansion + mol/csl upgrades
+const molPyridiniumPos = callExport("mol_analyze", { smiles: "[n+]1ccccc1" });
+const molPhospholide = callExport("mol_analyze", { smiles: "[p-]1cccc1" });
+const molRxn = callExport("mol_analyze", { reaction: "FeS2 + O2 -> Fe2O3 + SO2", reactant_grams: [100, 100] });
+const molFormula = callExport("mol_analyze", { formula: "CuSO4*5H2O" });
+const cslBibtex = callExport("csl_format", {
+  style: "apa7",
+  format: "bibtex",
+  emit_bibtex: true,
+  input: "@article{smith2026,\n  author = {Smith, Jane and M{\\\"u}ller, Karl},\n  title = {Deterministic Science Tools},\n  journal = {Open Lab J},\n  year = {2026},\n  volume = {12},\n  number = {3},\n  pages = {10--22},\n  doi = {10.1000/test}\n}",
+});
+const specMgf = callExport("spectra_analyze", {
+  mgf: "BEGIN IONS\nTITLE=Synthetic MS2\nPEPMASS=200.1000 5000\nCHARGE=1+\n100.0500 1000\n156.1102 450\n182.0894 800\nEND IONS",
+  tolerance_da: 0.02,
+}, 16);
+const specBad = callExport("spectra_analyze", { mgf: "not-mgf" });
+const cifSi = callExport("cif_analyze", {
+  cif: "data_si\n_cell_length_a 5.4309(2)\n_cell_length_b 5.4309(2)\n_cell_length_c 5.4309(2)\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_symmetry_Int_Tables_number 227\n_cell_formula_units_Z 8\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nSi1 Si 0.0 0.0 0.0\nSi2 Si 0.25 0.25 0.25\n",
+}, 16);
+const cifBad = callExport("cif_analyze", { cif: "data_bad\n_cell_length_a -1\n_cell_length_b 5\n_cell_length_c 5\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n" });
+const phyloRf = callExport("phylo_analyze", {
+  newick: "((A:0.1,B:0.1)95:0.2,(C:0.15,D:0.15)88:0.15);",
+  compare_newick: "((A:0.1,C:0.1):0.2,(B:0.15,D:0.15):0.15);",
+}, 16);
+const phyloAlign = callExport("phylo_analyze", {
+  op: "align",
+  mode: "global",
+  seq_a: "ACGTACGT",
+  seq_b: "ACGTTCGT",
+});
+const phyloBad = callExport("phylo_analyze", { newick: "(A:-1,B:1);" });
+const orbitIss = callExport("orbit_propagate", {
+  tle: "ISS (ZARYA)\n1 25544U 98067A   26365.50000000  .00016717  00000-0  29808-3 0  9995\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537",
+  verify_checksum: false,
+  duration_min: 95,
+  step_min: 10,
+  obs_lat_deg: 41.25,
+  obs_lon_deg: -95.93,
+}, 16);
+const orbitBadCsum = callExport("orbit_propagate", {
+  tle: "BAD\n1 25544U 98067A   26365.50000000  .00016717  00000-0  29808-3 0  9990\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537",
+});
+const kinMm = callExport("kinetics_fit", {
+  op: "mm",
+  substrate: [0.5, 1, 2, 5, 10, 20, 50],
+  rate: [20, 33.3333, 50, 71.4286, 83.3333, 90.9091, 96.1538],
+  enzyme_conc: 0.01,
+}, 16);
+const kinBad = callExport("kinetics_fit", { op: "mm", substrate: [1, 2], rate: [1, 2] });
+const metCodata = callExport("metrology_eval", { op: "codata", symbol: "c" });
+const metIapws = callExport("metrology_eval", { op: "iapws", temp_k: 373.124 });
+const metGum = callExport("metrology_eval", {
+  op: "gum",
+  value: 10.024,
+  k: 2,
+  inputs: [
+    { name: "length", c: 1.0, u: 0.008, dof: 10 },
+    { name: "temp", c: 1.0, u: 0.004, dof: 8 },
+  ],
+  corr: [[1, 0], [0, 1]],
+});
+const metNonPsd = callExport("metrology_eval", {
+  op: "gum",
+  value: 1.0,
+  inputs: [
+    { name: "a", c: 1, u: 0.1 },
+    { name: "b", c: 1, u: 0.1 },
+    { name: "c", c: 1, u: 0.1 },
+  ],
+  corr: [[1, 0.9, 0.9], [0.9, 1, -0.9], [0.9, -0.9, 1]],
+});
+
 const checks = [
   ["mol_valid_aspirin_resize", molAsp.resized && molAsp.data.ok === true && molAsp.data.formula === "C9H8O4" && molAsp.data.substructure_match === true && Math.abs(molAsp.data.tanimoto - 1.0) < 1e-6 && molAsp.data.svg.includes("<svg ")],
   ["mol_unclosed_ring_err", molBad.data.ok === false],
@@ -327,6 +405,26 @@ const checks = [
   ["medunits_neg_creatinine_err", medBad.data.ok === false],
   ["medunits_neg_glucose_err", medNegGluc.data.ok === false],
   ["medunits_bad_sex_err", medBadSex.data.ok === false],
+  ["mol_pyridinium_nplus_deg2_kekulize", molPyridiniumPos.data.ok === true && molPyridiniumPos.data.formula === "C5H5N"],
+  ["mol_phospholide_anion_ok", molPhospholide.data.ok === true && molPhospholide.data.formula === "C4H4P"],
+  ["mol_reaction_balance_fes2", molRxn.data.ok === true && molRxn.data.coefficients?.join(",") === "4,11,2,8" && Boolean(molRxn.data.limiting_reagent)],
+  ["mol_formula_cuso4_hydrate", molFormula.data.ok === true && Math.abs(molFormula.data.mol_weight - 249.68) < 0.2],
+  ["csl_bibtex_import_export", cslBibtex.data.ok === true && cslBibtex.data.count === 1 && cslBibtex.data.entries[0].bibliography.includes("Müller") && typeof cslBibtex.data.bibtex === "string" && cslBibtex.data.bibtex.includes("@article")],
+  ["spectra_mgf_neutral_loss_svg_resize", specMgf.resized && specMgf.data.ok === true && specMgf.data.peak_count === 3 && specMgf.data.neutral_losses.length >= 1 && specMgf.data.svg.includes("<svg ") && !specMgf.data.svg.includes("style=")],
+  ["spectra_bad_mgf_err", specBad.data.ok === false],
+  ["cif_silicon_volume_svg_resize", cifSi.resized && cifSi.data.ok === true && cifSi.data.crystal_system === "cubic" && Math.abs(cifSi.data.volume_ang3 - 160.18) < 0.5 && cifSi.data.svg.includes("<svg ") && !cifSi.data.svg.includes("style=")],
+  ["cif_negative_cell_err", cifBad.data.ok === false],
+  ["phylo_newick_rf_svg_resize", phyloRf.resized && phyloRf.data.ok === true && phyloRf.data.leaf_count === 4 && phyloRf.data.rf_distance === 2 && phyloRf.data.svg.includes("<svg ") && !phyloRf.data.svg.includes("style=")],
+  ["phylo_nw_alignment_cigar", phyloAlign.data.ok === true && phyloAlign.data.cigar === "8M"],
+  ["phylo_neg_branch_err", phyloBad.data.ok === false],
+  ["orbit_iss_kepler_j2_svg_resize", orbitIss.resized && orbitIss.data.ok === true && orbitIss.data.model === "kepler_j2_secular" && orbitIss.data.ground_track.length >= 10 && orbitIss.data.svg.includes("<svg ") && !orbitIss.data.svg.includes("style=")],
+  ["orbit_bad_checksum_err", orbitBadCsum.data.ok === false],
+  ["kinetics_mm_fit_svg_resize", kinMm.resized && kinMm.data.ok === true && Math.abs(kinMm.data.vmax - 100) < 0.5 && Math.abs(kinMm.data.km - 2) < 0.05 && kinMm.data.svg.includes("<svg ") && !kinMm.data.svg.includes("style=")],
+  ["kinetics_short_input_err", kinBad.data.ok === false],
+  ["metrology_codata_c_exact", metCodata.data.ok === true && metCodata.data.constant.value === 299792458 && metCodata.data.constant.exact === true],
+  ["metrology_iapws_boiling_point", metIapws.data.ok === true && Math.abs(metIapws.data.p_sat_kpa - 101.325) < 0.1],
+  ["metrology_gum_formatted", metGum.data.ok === true && metGum.data.expanded_u > 0 && typeof metGum.data.formatted === "string"],
+  ["metrology_gum_non_psd_rejected", metNonPsd.data.ok === false],
 ];
 
 const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);

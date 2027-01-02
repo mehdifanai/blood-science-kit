@@ -40,7 +40,7 @@ jobs:
             echo "blood binary not found after install.sh" >&2
             exit 1
           fi
-      - name: Check, lint, and test (all 6 packages + pkg/verify properties)
+      - name: Check, lint, and test (all 12 packages + pkg/verify properties)
         shell: bash
         run: |
           set -euo pipefail

@@ -1,0 +1,215 @@
+namespace blood_cif
+
+test "cubic_silicon_with_su_volume_density_distances_and_xrd" {
+    let si_cif = """
+data_silicon
+_symmetry_space_group_name_H-M   'F d -3 m'
+_symmetry_Int_Tables_number      227
+_cell_length_a                   5.4309(2)
+_cell_length_b                   5.4309(2)
+_cell_length_c                   5.4309(2)
+_cell_angle_alpha                90
+_cell_angle_beta                 90
+_cell_angle_gamma                90
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+Si1 Si 0.0 0.0 0.0 1.0
+Si2 Si 0.0 0.5 0.5 1.0
+Si3 Si 0.5 0.0 0.5 1.0
+Si4 Si 0.5 0.5 0.0 1.0
+Si5 Si 0.25 0.25 0.25 1.0
+Si6 Si 0.25 0.75 0.75 1.0
+Si7 Si 0.75 0.25 0.75 1.0
+Si8 Si 0.75 0.75 0.25 1.0
+"""
+    let data = parse_cif(si_cif)?
+    assert data.block_name == "silicon"
+    assert data.space_group_hm == "F d -3 m"
+    assert data.space_group_it == 227u64
+    assert data.crystal_system == "cubic"
+    assert std.f64.abs(data.cell.a - 5.4309) < 1e-6
+    assert std.f64.abs(data.cell.a_su - 0.0002) < 1e-8
+    assert data.atoms.len() == 8u64
+
+    let vol = cell_volume(data.cell)?
+    assert std.f64.abs(vol - 160.1828) < 0.01
+
+    let (formula, rho) = cell_formula_and_density(data.atoms.view_of(), vol)
+    assert formula == "Si8"
+    assert std.f64.abs(rho - 2.329) < 0.01
+
+    let dists = periodic_distances(data.cell, data.atoms.view_of(), 3.2)?
+    assert dists.len() > 0u64
+    // Shortest Si-Si bond in diamond cubic is a*sqrt(3)/4 = 2.3516 A
+    assert std.f64.abs(dists[0u64].distance - 2.3516) < 0.005
+
+    let peaks = xrd_peaks(data.cell, DEFAULT_LAMBDA_CU_KA1, 10u64)?
+    let found_111 = false
+    for p in peaks {
+        if p.h == 1i64 && p.k == 1i64 && p.l == 1i64 {
+            assert std.f64.abs(p.d_spacing - 3.1355) < 0.002
+            assert std.f64.abs(p.two_theta_deg - 28.443) < 0.02
+            found_111 = true
+        }
+    }
+    assert found_111
+}
+
+test "hexagonal_graphite_cell_and_xrd" {
+    let gr_cif = """
+data_graphite
+_space_group_name_H-M_alt 'P 63/m m c'
+_space_group_IT_number    194
+_cell_length_a 2.461(1)
+_cell_length_b 2.461(1)
+_cell_length_c 6.708(2)
+_cell_angle_alpha 90
+_cell_angle_beta  90
+_cell_angle_gamma 120
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+C1 C 0.0 0.0 0.25
+C2 C 0.3333 0.6667 0.25
+"""
+    let data = parse_cif(gr_cif)?
+    assert data.crystal_system == "hexagonal"
+    let vol = cell_volume(data.cell)?
+    // V = a^2 * c * sin(120) = 2.461^2 * 6.708 * 0.8660254 = 35.184
+    assert std.f64.abs(vol - 35.184) < 0.05
+
+    let rc = reciprocal_cell(data.cell)?
+    let d002 = bragg_d_spacing(rc, 0i64, 0i64, 2i64)
+    assert std.f64.abs(d002 - 3.354) < 0.002
+    assert std.f64.abs(rc.gamma_star_deg - 60.0) < 1e-6
+}
+
+test "triclinic_volume_and_frac_to_cart_determinant" {
+    let cell = UnitCell {
+        a: 7.2, b: 8.1, c: 9.3,
+        alpha_deg: 82.5, beta_deg: 76.2, gamma_deg: 68.4,
+        a_su: 0.0, b_su: 0.0, c_su: 0.0,
+        alpha_su: 0.0, beta_su: 0.0, gamma_su: 0.0,
+    }
+    let vol = cell_volume(cell)?
+    let mat = frac_to_cart_matrix(cell)?
+    assert std.f64.abs(mat3_det(mat) - vol) < 1e-9
+    let rc = reciprocal_cell(cell)?
+    assert std.f64.abs(vol * rc.volume_star - 1.0) < 1e-9
+}
+
+test "space_group_it_crystal_systems_all_seven" {
+    assert crystal_system_from_it(1u64)? == "triclinic"
+    assert crystal_system_from_it(14u64)? == "monoclinic"
+    assert crystal_system_from_it(62u64)? == "orthorhombic"
+    assert crystal_system_from_it(139u64)? == "tetragonal"
+    assert crystal_system_from_it(167u64)? == "trigonal"
+    assert crystal_system_from_it(194u64)? == "hexagonal"
+    assert crystal_system_from_it(225u64)? == "cubic"
+    let bad = try { let _ = crystal_system_from_it(231u64)?; false } catch {
+        CifError.InvalidCell { .. } => true
+        CifError.SyntaxError { .. } => false
+        CifError.UnsupportedElement { .. } => false
+    }
+    assert bad
+}
+
+test "reject_non_positive_lengths_and_bad_angles" {
+    let bad_len = UnitCell { a: 0.0, b: 5.0, c: 5.0, alpha_deg: 90.0, beta_deg: 90.0, gamma_deg: 90.0, a_su: 0.0, b_su: 0.0, c_su: 0.0, alpha_su: 0.0, beta_su: 0.0, gamma_su: 0.0 }
+    let r1 = try { let _ = cell_volume(bad_len)?; false } catch {
+        CifError.InvalidCell { .. } => true
+        CifError.SyntaxError { .. } => false
+        CifError.UnsupportedElement { .. } => false
+    }
+    assert r1
+
+    let bad_ang = UnitCell { a: 5.0, b: 5.0, c: 5.0, alpha_deg: 180.0, beta_deg: 90.0, gamma_deg: 90.0, a_su: 0.0, b_su: 0.0, c_su: 0.0, alpha_su: 0.0, beta_su: 0.0, gamma_su: 0.0 }
+    let r2 = try { let _ = cell_volume(bad_ang)?; false } catch {
+        CifError.InvalidCell { .. } => true
+        CifError.SyntaxError { .. } => false
+        CifError.UnsupportedElement { .. } => false
+    }
+    assert r2
+}
+
+test "reject_non_positive_definite_metric_tensor" {
+    let impossible = UnitCell {
+        a: 5.0, b: 5.0, c: 5.0,
+        alpha_deg: 125.0, beta_deg: 125.0, gamma_deg: 125.0,
+        a_su: 0.0, b_su: 0.0, c_su: 0.0,
+        alpha_su: 0.0, beta_su: 0.0, gamma_su: 0.0,
+    }
+    let rejected = try { let _ = cell_volume(impossible)?; false } catch {
+        CifError.InvalidCell { .. } => true
+        CifError.SyntaxError { .. } => false
+        CifError.UnsupportedElement { .. } => false
+    }
+    assert rejected
+}
+
+test "su_stripping_multiple_decimal_places" {
+    let v1 = parse_cell_value("5.4309(2)")?
+    assert std.f64.abs(v1.value - 5.4309) < 1e-8 && std.f64.abs(v1.su - 0.0002) < 1e-8 && v1.has_su
+    let v2 = parse_cell_value("12.34(15)")?
+    assert std.f64.abs(v2.value - 12.34) < 1e-8 && std.f64.abs(v2.su - 0.15) < 1e-8
+    let v3 = parse_cell_value("90(1)")?
+    assert std.f64.abs(v3.value - 90.0) < 1e-8 && std.f64.abs(v3.su - 1.0) < 1e-8
+    let v4 = parse_cell_value("0.125(3)")?
+    assert std.f64.abs(v4.value - 0.125) < 1e-8 && std.f64.abs(v4.su - 0.003) < 1e-8
+}
+
+test "json_entrypoint_svg_and_malformed_inputs" {
+    let inp = "{\"cif\":\"data_test<1>&\\\"2\\\"\\n_symmetry_Int_Tables_number 225\\n_cell_length_a 4.0\\n_cell_length_b 4.0\\n_cell_length_c 4.0\\n_cell_angle_alpha 90\\n_cell_angle_beta 90\\n_cell_angle_gamma 90\\nloop_\\n_atom_site_label\\n_atom_site_fract_x\\n_atom_site_fract_y\\n_atom_site_fract_z\\nNa1 0 0 0\\nCl1 0.5 0.5 0.5\\n\"}"
+    let out = analyze_json(inp)
+    assert out.contains("\"ok\":true")
+    assert out.contains("\"crystal_system\":\"cubic\"")
+    assert out.contains("\"unit_cell_formula\":\"ClNa\"")
+    assert out.contains("<polygon")
+    assert out.contains("test&lt;1&gt;&amp;&quot;2&quot;")
+    assert !out.contains("style=")
+
+    assert analyze_json("{bad").contains("\"ok\":false")
+    assert analyze_json("{\"cif\":\"data_empty\"}").contains("\"ok\":false")
+    assert analyze_json("{\"cif\":\"data_x\\n_cell_length_a 4\\n_cell_length_b 4\\n_cell_length_c 4\",\"lambda\":-1}").contains("\"ok\":false")
+}
+
+test "verify_property_reciprocal_volume_identity" {
+    verify.property(.{ seed: 202681u64, trials: 120u64, name: "cif_reciprocal_volume_identity" }) { mut t =>
+        let a = 3.0 + (t.pick(120u64).to_f64() * 0.1)
+        let b = 3.0 + (t.pick(120u64).to_f64() * 0.1)
+        let c = 3.0 + (t.pick(120u64).to_f64() * 0.1)
+        let al = 65.0 + (t.pick(50u64).to_f64())
+        let be = 65.0 + (t.pick(50u64).to_f64())
+        let ga = 65.0 + (t.pick(50u64).to_f64())
+        let cell = UnitCell {
+            a: a, b: b, c: c,
+            alpha_deg: al, beta_deg: be, gamma_deg: ga,
+            a_su: 0.0, b_su: 0.0, c_su: 0.0,
+            alpha_su: 0.0, beta_su: 0.0, gamma_su: 0.0,
+        }
+        let vol = cell_volume(cell) catch {
+            CifError.InvalidCell { .. } => return true
+            CifError.SyntaxError { .. } => return false
+            CifError.UnsupportedElement { .. } => return false
+        }
+        let rc = reciprocal_cell(cell) catch {
+            CifError.InvalidCell { .. } => return false
+            CifError.SyntaxError { .. } => return false
+            CifError.UnsupportedElement { .. } => return false
+        }
+        let mat = frac_to_cart_matrix(cell) catch {
+            CifError.InvalidCell { .. } => return false
+            CifError.SyntaxError { .. } => return false
+            CifError.UnsupportedElement { .. } => return false
+        }
+        std.f64.abs(vol * rc.volume_star - 1.0) < 1e-8 && std.f64.abs(mat3_det(mat) - vol) < 1e-8
+    }
+}

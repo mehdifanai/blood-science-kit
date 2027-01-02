@@ -1,6 +1,6 @@
 namespace blood_mol
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 @derive(Show, Eq)
 pub enum MolError {
@@ -1074,9 +1074,7 @@ pub fn kekulize(mol: Molecule) -> Molecule {
             }
             if a.symbol == "C" && !ext_dbl {
                 needs_dbl[i] = true
-            } else if a.symbol == "N" && !ext_dbl && ((a.formal_charge == 0i8 && a.explicit_h <= 0i8 && tot_deg <= 2u64) || (a.formal_charge == 1i8 && ((a.explicit_h <= 0i8 && tot_deg == 3u64) || (a.explicit_h == 1i8 && tot_deg == 2u64)))) {
-                needs_dbl[i] = true
-            } else if a.symbol == "P" && !ext_dbl && ((a.formal_charge == 0i8 && a.explicit_h <= 0i8 && tot_deg <= 2u64) || (a.formal_charge == 1i8 && ((a.explicit_h <= 0i8 && tot_deg == 3u64) || (a.explicit_h == 1i8 && tot_deg == 2u64)))) {
+            } else if (a.symbol == "N" || a.symbol == "P") && !ext_dbl && ((a.formal_charge >= 0i8 && a.formal_charge <= 1i8 && a.explicit_h <= 0i8 && tot_deg <= 2u64) || (a.formal_charge == 1i8 && ((a.explicit_h <= 0i8 && tot_deg == 3u64) || (a.explicit_h == 1i8 && tot_deg == 2u64)))) {
                 needs_dbl[i] = true
             }
         }
@@ -1178,6 +1176,39 @@ pub fn molecular_formula(mol: Molecule) -> str {
         if cnt > 1u64 { out.push("$cnt") }
     }
     out
+}
+
+/// Rings + Double-Bond Equivalents (RDBE = C + Si - (H + F + Cl + Br + I)/2 + (N + P + As)/2 + 1).
+pub fn rdbe(mol: Molecule) -> f64 {
+    if mol.atoms.is_empty() { return 0.0 }
+    let counts: Map<str, u64> = Map.new()
+    for i in 0u64..mol.atoms.len() {
+        let a = mol.atoms[i]
+        let cur = counts.lookup(a.symbol) ?? 0u64
+        counts.insert(a.symbol.clone(), cur + 1u64)
+        let h_imp = implicit_h_count(mol, i).to_u64()
+        if h_imp > 0u64 {
+            let hc = counts.lookup("H") ?? 0u64
+            counts.insert("H", hc + h_imp)
+        }
+    }
+    rdbe_from_counts(counts)
+}
+
+/// Elemental mass percentages (average atomic weights) sorted alphabetically by element symbol.
+pub fn element_mass_pct(mol: Molecule) -> Vec<(str, f64)> {
+    let counts: Map<str, u64> = Map.new()
+    for i in 0u64..mol.atoms.len() {
+        let a = mol.atoms[i]
+        let cur = counts.lookup(a.symbol) ?? 0u64
+        counts.insert(a.symbol.clone(), cur + 1u64)
+        let h_imp = implicit_h_count(mol, i).to_u64()
+        if h_imp > 0u64 {
+            let hc = counts.lookup("H") ?? 0u64
+            counts.insert("H", hc + h_imp)
+        }
+    }
+    mass_pct_from_counts(counts, molecular_weight(mol))
 }
 
 /// Compute physicochemical descriptors, Ertl TPSA, rotatable bonds, heuristic cLogP, and Lipinski Rule-of-5 violations.
@@ -1481,16 +1512,156 @@ priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
     out.push_str("}")
 }
 
-/// Analyze a molecule from JSON `{ "smiles": "..." }` or `{ "molfile": "..." }`.
-/// Optional fields: `"query"` (SMARTS-lite SMILES substructure), `"compare"` (2nd SMILES for Tanimoto).
+priv fn push_mass_pct_json(mut out: std.bytes.Bytes, pcts: [(str, f64)]) {
+    out.push_str("{")
+    for i in 0u64..pcts.len() {
+        if i > 0u64 { out.push_str(",") }
+        std.json.push_str(mut out, pcts[i].0)
+        out.push_str(":")
+        push_f64(mut out, pcts[i].1, 3u8)
+    }
+    out.push_str("}")
+}
+
+priv fn push_formula_fields(mut out: std.bytes.Bytes, fi: FormulaInfo) {
+    out.push_str("\"formula\":")
+    std.json.push_str(mut out, fi.canonical)
+    out.push_str(",\"raw_formula\":")
+    std.json.push_str(mut out, fi.raw)
+    out.push_str(",\"mol_weight\":")
+    push_f64(mut out, fi.mol_weight, 4u8)
+    out.push_str(",\"exact_mass\":")
+    push_f64(mut out, fi.exact_mass, 6u8)
+    out.push_str(",\"rdbe\":")
+    push_f64(mut out, fi.rdbe, 2u8)
+    out.push_str(",\"element_mass_pct\":")
+    push_mass_pct_json(mut out, fi.mass_pct.view_of())
+    out.push_str(",\"atom_counts\":{")
+    let keys: Vec<str> = []
+    fi.counts.for_each { k, _v => keys.push(k.clone()) }
+    keys.sort()
+    for i in 0u64..keys.len() {
+        if i > 0u64 { out.push_str(",") }
+        let k = keys[i]
+        std.json.push_str(mut out, k)
+        out.push_str(":")
+        out.push_u64(fi.counts.lookup(k) ?? 0u64)
+    }
+    out.push_str("}")
+}
+
+priv fn push_reaction_fields(mut out: std.bytes.Bytes, rx: ReactionResult) {
+    out.push_str("\"balanced\":")
+    std.json.push_str(mut out, rx.balanced)
+    out.push_str(",\"coefficients\":[")
+    for i in 0u64..rx.coefficients.len() {
+        if i > 0u64 { out.push_str(",") }
+        out.push_u64(rx.coefficients[i])
+    }
+    out.push_str("],\"atom_economy_pct\":")
+    push_f64(mut out, rx.atom_economy_pct, 2u8)
+    out.push_str(",\"desired_product_index\":")
+    out.push_u64(rx.desired_product_index)
+    if rx.user_coeffs_balanced is .Some(ub) {
+        out.push_str(",\"user_coeffs_balanced\":")
+        out.push_str(if ub { "true" } else { "false" })
+    }
+    if rx.has_yields {
+        out.push_str(",\"limiting_reagent\":")
+        std.json.push_str(mut out, rx.limiting_reagent)
+        out.push_str(",\"theoretical_yields_g\":[")
+        for i in 0u64..rx.theoretical_yields_g.len() {
+            if i > 0u64 { out.push_str(",") }
+            push_f64(mut out, rx.theoretical_yields_g[i], 4u8)
+        }
+        out.push_str("],\"excess_remaining_g\":[")
+        for i in 0u64..rx.excess_remaining_g.len() {
+            if i > 0u64 { out.push_str(",") }
+            push_f64(mut out, rx.excess_remaining_g[i], 4u8)
+        }
+        out.push_str("]")
+    }
+}
+
+/// Analyze a molecule, standalone formula, or chemical reaction from JSON.
+/// Supports `{ "smiles": "..." }`, `{ "molfile": "..." }`, `{ "formula": "..." }`, or `{ "reaction": "..." }`.
+/// Optional fields: `"query"`, `"compare"`, `"reactant_grams"`, `"desired_product_index"`.
 pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
     let c = std.json.Cursor.new(input)
     let smi_opt = c.opt_str("smiles") catch {
         std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
     }
     let mol_opt = c.opt_str("molfile") catch {
-        std.json.Bad { .. } => .None
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
     }
+    let rxn_opt = c.opt_str("reaction") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let form_opt = c.opt_str("formula") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let reactant_grams: Vec<f64> = []
+    try {
+        if c.opt_field("reactant_grams")? is .Some(arr) {
+            let ac = arr
+            while ac.next_elem()? is .Some(item) {
+                reactant_grams.push(item.as_f64()?)
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid reactant_grams array"); return }
+    }
+    let dp_idx_f = c.f64_or("desired_product_index", 0.0) catch {
+        std.json.Bad { .. } => 0.0
+    }
+    let dp_idx: u64 = if std.f64.is_finite(dp_idx_f) && dp_idx_f >= 0.0 {
+        dp_idx_f.to_u64()
+    } else {
+        0u64
+    }
+
+    if mol_opt is .None && smi_opt is .None {
+        if rxn_opt is .Some(rxn_s) {
+            let rx = balance_reaction(rxn_s, reactant_grams.view_of(), dp_idx) catch {
+                MolError.SyntaxError { detail } => { write_err(mut out, detail); return }
+                MolError.InvalidValence { detail } => { write_err(mut out, detail); return }
+                MolError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+            }
+            let fi_opt: Option<FormulaInfo> = if form_opt is .Some(fs) {
+                let f = parse_formula(fs) catch {
+                    MolError.SyntaxError { detail } => { write_err(mut out, detail); return }
+                    MolError.InvalidValence { detail } => { write_err(mut out, detail); return }
+                    MolError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+                }
+                .Some(f)
+            } else {
+                .None
+            }
+            out.push_str("{\"ok\":true,\"mode\":\"reaction\",")
+            push_reaction_fields(mut out, rx)
+            if fi_opt is .Some(fi) {
+                out.push_str(",\"formula_analysis\":{")
+                push_formula_fields(mut out, fi)
+                out.push_str("}")
+            }
+            out.push_str("}")
+            return
+        }
+        if form_opt is .Some(fs) {
+            let fi = parse_formula(fs) catch {
+                MolError.SyntaxError { detail } => { write_err(mut out, detail); return }
+                MolError.InvalidValence { detail } => { write_err(mut out, detail); return }
+                MolError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+            }
+            out.push_str("{\"ok\":true,\"mode\":\"formula\",")
+            push_formula_fields(mut out, fi)
+            out.push_str("}")
+            return
+        }
+        write_err(mut out, "missing 'smiles', 'molfile', 'formula', or 'reaction' field")
+        return
+    }
+
     let mol = if mol_opt is .Some(mf) {
         parse_molfile(mf) catch {
             MolError.SyntaxError { detail } => { write_err(mut out, detail); return }
@@ -1508,11 +1679,45 @@ pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
         return
     }
     let desc = compute_descriptors(mol)
+    let mol_rdbe = rdbe(mol)
+    let mol_pct = element_mass_pct(mol)
     let fp = morgan_ecfp4(mol)
     let bits_on = fingerprint_bit_count(fp.view_of())
     let svg = render_svg(mol)
     let query_opt = c.opt_str("query") catch { std.json.Bad { .. } => .None }
     let cmp_opt = c.opt_str("compare") catch { std.json.Bad { .. } => .None }
+
+    let qm_out: Option<bool> = if query_opt is .Some(qs) {
+        let qmol = parse_smiles(qs) catch {
+            MolError.SyntaxError { detail } => { write_err(mut out, "invalid query SMILES: $detail"); return }
+            MolError.InvalidValence { detail } => { write_err(mut out, "invalid query SMILES: $detail"); return }
+            MolError.UnsupportedElement { symbol } => { write_err(mut out, "invalid query SMILES: unsupported element $symbol"); return }
+        }
+        .Some(has_substructure(mol, qmol))
+    } else {
+        .None
+    }
+    let sim_out: Option<f64> = if cmp_opt is .Some(cs) {
+        let cmol = parse_smiles(cs) catch {
+            MolError.SyntaxError { detail } => { write_err(mut out, "invalid compare SMILES: $detail"); return }
+            MolError.InvalidValence { detail } => { write_err(mut out, "invalid compare SMILES: $detail"); return }
+            MolError.UnsupportedElement { symbol } => { write_err(mut out, "invalid compare SMILES: unsupported element $symbol"); return }
+        }
+        let cfp = morgan_ecfp4(cmol)
+        .Some(tanimoto_similarity(fp.view_of(), cfp.view_of()))
+    } else {
+        .None
+    }
+    let rx_out: Option<ReactionResult> = if rxn_opt is .Some(rxn_s) {
+        let rx = balance_reaction(rxn_s, reactant_grams.view_of(), dp_idx) catch {
+            MolError.SyntaxError { detail } => { write_err(mut out, detail); return }
+            MolError.InvalidValence { detail } => { write_err(mut out, detail); return }
+            MolError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+        }
+        .Some(rx)
+    } else {
+        .None
+    }
 
     out.push_str("{\"ok\":true,\"formula\":")
     std.json.push_str(mut out, desc.formula)
@@ -1520,6 +1725,10 @@ pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
     push_f64(mut out, desc.exact_mass, 6u8)
     out.push_str(",\"mol_weight\":")
     push_f64(mut out, desc.mol_weight, 3u8)
+    out.push_str(",\"rdbe\":")
+    push_f64(mut out, mol_rdbe, 2u8)
+    out.push_str(",\"element_mass_pct\":")
+    push_mass_pct_json(mut out, mol_pct.view_of())
     out.push_str(",\"heavy_atoms\":")
     out.push_u64(desc.heavy_atoms)
     out.push_str(",\"bonds\":")
@@ -1540,26 +1749,18 @@ pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
     out.push_u64(desc.lipinski_violations)
     out.push_str(",\"ecfp4_on_bits\":")
     out.push_u64(bits_on)
-    if query_opt is .Some(qs) {
-        let qmol = parse_smiles(qs) catch {
-            MolError.SyntaxError { detail } => { write_err(mut out, "invalid query SMILES: $detail"); return }
-            MolError.InvalidValence { detail } => { write_err(mut out, "invalid query SMILES: $detail"); return }
-            MolError.UnsupportedElement { symbol } => { write_err(mut out, "invalid query SMILES: unsupported element $symbol"); return }
-        }
-        let qm_ok = has_substructure(mol, qmol)
+    if qm_out is .Some(qm_ok) {
         out.push_str(",\"substructure_match\":")
         out.push_str(if qm_ok { "true" } else { "false" })
     }
-    if cmp_opt is .Some(cs) {
-        let cmol = parse_smiles(cs) catch {
-            MolError.SyntaxError { detail } => { write_err(mut out, "invalid compare SMILES: $detail"); return }
-            MolError.InvalidValence { detail } => { write_err(mut out, "invalid compare SMILES: $detail"); return }
-            MolError.UnsupportedElement { symbol } => { write_err(mut out, "invalid compare SMILES: unsupported element $symbol"); return }
-        }
-        let cfp = morgan_ecfp4(cmol)
-        let sim = tanimoto_similarity(fp.view_of(), cfp.view_of())
+    if sim_out is .Some(sim) {
         out.push_str(",\"tanimoto\":")
         push_f64(mut out, sim, 4u8)
+    }
+    if rx_out is .Some(rx) {
+        out.push_str(",\"reaction_analysis\":{")
+        push_reaction_fields(mut out, rx)
+        out.push_str("}")
     }
     out.push_str(",\"svg\":")
     std.json.push_str(mut out, svg)

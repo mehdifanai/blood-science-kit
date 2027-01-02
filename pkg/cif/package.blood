@@ -1,0 +1,6 @@
+Package {
+    name: "blood_cif"
+    version: "0.2.0"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -1,0 +1,1002 @@
+namespace blood_kinetics
+
+pub const VERSION: str = "0.2.0"
+
+pub const R_GAS_J_MOL_K: f64 = 8.31446261815324
+pub const K_BOLTZMANN: f64 = 1.380649e-23
+pub const H_PLANCK: f64 = 6.62607015e-34
+
+@derive(Show, Eq)
+pub enum KineticsError {
+    InvalidInput { detail: str },
+    DidNotConverge { detail: str },
+}
+
+@derive(Copy, Show, Eq)
+pub enum InhibitorMode {
+    None,
+    Competitive,
+    Uncompetitive,
+    Mixed,
+}
+
+@derive(Copy, Show)
+pub struct MmResult {
+    pub vmax: f64,
+    pub km: f64,
+    pub r_squared: f64,
+    pub rmse: f64,
+    pub iterations: u64,
+}
+
+@derive(Copy, Show)
+pub struct HillResult {
+    pub bottom: f64,
+    pub top: f64,
+    pub ec50: f64,
+    pub hill_slope: f64,
+    pub r_squared: f64,
+    pub rmse: f64,
+    pub iterations: u64,
+}
+
+@derive(Copy, Show)
+pub struct ArrheniusResult {
+    pub ea_kj_mol: f64,
+    pub ln_a: f64,
+    pub slope: f64,
+    pub delta_h_kj_mol: f64,
+    pub delta_s_j_mol_k: f64,
+    pub delta_g_298_kj_mol: f64,
+    pub r_squared: f64,
+}
+
+priv fn fexp(x: f64) -> f64 {
+    if x > 709.0 {
+        return 1.0e308
+    }
+    if x < -745.0 {
+        return 0.0
+    }
+    std.f64.pow(2.71828182845904523536, x)
+}
+
+priv fn sort_f64_copy(xs: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for x in xs {
+        out.push(x)
+    }
+    let n = out.len()
+    for i in 1u64..n {
+        let key = out[i]
+        let j = i
+        while j > 0u64 && out[j - 1u64] > key {
+            out[j] = out[j - 1u64]
+            j -= 1u64
+        }
+        out[j] = key
+    }
+    out
+}
+
+priv fn median_positive(xs: [f64]) -> f64 {
+    let pos: Vec<f64> = []
+    for x in xs {
+        if x > 0.0 && std.f64.is_finite(x) {
+            pos.push(x)
+        }
+    }
+    let n = pos.len()
+    if n == 0u64 {
+        return 1.0
+    }
+    let s = sort_f64_copy(pos.view_of())
+    let mid = n / 2u64
+    if (n % 2u64) == 1u64 {
+        s[mid]
+    } else {
+        0.5 * (s[mid - 1u64] + s[mid])
+    }
+}
+
+priv fn compute_r2_rmse(obs: [f64], pred: [f64]) -> (f64, f64) {
+    let n = obs.len()
+    if n == 0u64 {
+        return (0.0, 0.0)
+    }
+    let sum_y = 0.0
+    let ss_res = 0.0
+    for i in 0u64..n {
+        sum_y += obs[i]
+        let r = obs[i] - pred[i]
+        ss_res += r * r
+    }
+    let y_mean = sum_y / n.to_f64()
+    let ss_tot = 0.0
+    for i in 0u64..n {
+        let d = obs[i] - y_mean
+        ss_tot += d * d
+    }
+    let r2 = if ss_tot > 1e-30 {
+        1.0 - ss_res / ss_tot
+    } else if ss_res < 1e-30 {
+        1.0
+    } else {
+        0.0
+    }
+    let rmse = std.f64.sqrt(ss_res / n.to_f64())
+    (r2, rmse)
+}
+
+priv fn solve_4x4(mut a: Vec<f64>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n: u64 = 4u64
+    for col in 0u64..n {
+        let pivot_row = col
+        let pivot_abs = std.f64.abs(a[col * n + col])
+        for row in (col + 1u64)..n {
+            let v = std.f64.abs(a[row * n + col])
+            if v > pivot_abs {
+                pivot_abs = v
+                pivot_row = row
+            }
+        }
+        if !std.f64.is_finite(pivot_abs) || pivot_abs < 1e-18 {
+            return .None
+        }
+        if pivot_row != col {
+            for k in col..n {
+                let tmp = a[col * n + k]
+                a[col * n + k] = a[pivot_row * n + k]
+                a[pivot_row * n + k] = tmp
+            }
+            let tb = b[col]
+            b[col] = b[pivot_row]
+            b[pivot_row] = tb
+        }
+        let piv = a[col * n + col]
+        for row in (col + 1u64)..n {
+            let factor = a[row * n + col] / piv
+            a[row * n + col] = 0.0
+            for k in (col + 1u64)..n {
+                a[row * n + k] = a[row * n + k] - factor * a[col * n + k]
+            }
+            b[row] = b[row] - factor * b[col]
+        }
+    }
+    let x: Vec<f64> = Vec.filled(n, 0.0)
+    let ri: i64 = (n - 1u64).to_i64()
+    while ri >= 0i64 {
+        let row = ri.to_u64()
+        let sum = b[row]
+        for k in (row + 1u64)..n {
+            sum -= a[row * n + k] * x[k]
+        }
+        let val = sum / a[row * n + row]
+        if !std.f64.is_finite(val) {
+            return .None
+        }
+        x[row] = val
+        ri -= 1i64
+    }
+    .Some(x)
+}
+
+// ============================================================================
+// Michaelis-Menten & Enzyme Inhibition
+// ============================================================================
+
+priv fn mm_sse(substrate: [f64], rate: [f64], vmax: f64, km: f64) -> f64 {
+    let sse = 0.0
+    for i in 0u64..substrate.len() {
+        let s = substrate[i]
+        let f = vmax * s / (km + s)
+        let r = rate[i] - f
+        sse += r * r
+    }
+    sse
+}
+
+priv fn mm_lm_refine(
+    substrate: [f64],
+    rate: [f64],
+    vmax_init: f64,
+    km_init: f64,
+) -> (f64, f64, f64, u64) {
+    let n = substrate.len()
+    let vmax = std.f64.max(vmax_init, 1e-12)
+    let km = std.f64.max(km_init, 1e-12)
+    let sse = mm_sse(substrate, rate, vmax, km)
+    let lam = 1e-3
+    let iters: u64 = 0u64
+
+    for it in 0u64..120u64 {
+        iters = it + 1u64
+        let j00 = 0.0
+        let j01 = 0.0
+        let j11 = 0.0
+        let g0 = 0.0
+        let g1 = 0.0
+        for i in 0u64..n {
+            let s = substrate[i]
+            let denom = km + s
+            let f = vmax * s / denom
+            let r = rate[i] - f
+            let j0 = s / denom
+            let j1 = -vmax * s / (denom * denom)
+            j00 += j0 * j0
+            j01 += j0 * j1
+            j11 += j1 * j1
+            g0 += j0 * r
+            g1 += j1 * r
+        }
+        let d0 = j00 + lam * std.f64.max(j00, 1e-12)
+        let d1 = j11 + lam * std.f64.max(j11, 1e-12)
+        let det = d0 * d1 - j01 * j01
+        if !std.f64.is_finite(det) || std.f64.abs(det) < 1e-30 {
+            lam = std.f64.min(lam * 10.0, 1e12)
+            continue
+        }
+        let dv = (d1 * g0 - j01 * g1) / det
+        let dk = (-j01 * g0 + d0 * g1) / det
+        if !std.f64.is_finite(dv) || !std.f64.is_finite(dk) {
+            lam = std.f64.min(lam * 10.0, 1e12)
+            continue
+        }
+        let vmax_new = vmax + dv
+        let km_new = km + dk
+        if vmax_new <= 1e-15 || km_new <= 1e-15 {
+            lam = std.f64.min(lam * 10.0, 1e12)
+            continue
+        }
+        let sse_new = mm_sse(substrate, rate, vmax_new, km_new)
+        if std.f64.is_finite(sse_new) && sse_new <= sse {
+            let rel_v = std.f64.abs(dv) / std.f64.max(vmax, 1e-12)
+            let rel_k = std.f64.abs(dk) / std.f64.max(km, 1e-12)
+            let diff_sse = sse - sse_new
+            vmax = vmax_new
+            km = km_new
+            sse = sse_new
+            lam = std.f64.max(lam * 0.25, 1e-12)
+            if (rel_v < 1e-11 && rel_k < 1e-11) || diff_sse <= 1e-15 * std.f64.max(sse, 1.0) {
+                break
+            }
+        } else {
+            lam = std.f64.min(lam * 10.0, 1e12)
+            if lam >= 1e12 {
+                break
+            }
+        }
+    }
+    (vmax, km, sse, iters)
+}
+
+/// Fit Michaelis-Menten kinetics `v = Vmax * [S] / (Km + [S])` using
+/// Hanes-Woolf seeding + multi-start damped Levenberg-Marquardt.
+pub fn fit_michaelis_menten(substrate: [f64], rate: [f64]) -> MmResult fails { KineticsError } {
+    let n = substrate.len()
+    if n < 3u64 {
+        fail .InvalidInput { detail: "Michaelis-Menten requires at least 3 data points" }
+    }
+    if rate.len() != n {
+        fail .InvalidInput { detail: "substrate and rate arrays must have equal length" }
+    }
+    let max_s = 0.0
+    let max_r = -1.0e300
+    let pos_s_cnt: u64 = 0u64
+    let hw_sum_x = 0.0
+    let hw_sum_y = 0.0
+    let hw_sum_xx = 0.0
+    let hw_sum_xy = 0.0
+    let hw_n: u64 = 0u64
+
+    for i in 0u64..n {
+        let s = substrate[i]
+        let r = rate[i]
+        if !std.f64.is_finite(s) || s < 0.0 {
+            fail .InvalidInput { detail: "substrate values must be finite and >= 0" }
+        }
+        if !std.f64.is_finite(r) {
+            fail .InvalidInput { detail: "rate values must be finite" }
+        }
+        if s > max_s { max_s = s }
+        if r > max_r { max_r = r }
+        if s > 0.0 {
+            pos_s_cnt += 1u64
+            if r > 0.0 {
+                let y_hw = s / r
+                hw_sum_x += s
+                hw_sum_y += y_hw
+                hw_sum_xx += s * s
+                hw_sum_xy += s * y_hw
+                hw_n += 1u64
+            }
+        }
+    }
+    if pos_s_cnt < 2u64 || max_s <= 0.0 {
+        fail .InvalidInput { detail: "at least 2 positive substrate concentrations are required" }
+    }
+    if max_r <= 0.0 {
+        fail .InvalidInput { detail: "at least one positive reaction rate is required" }
+    }
+
+    let med_s = median_positive(substrate)
+    let seeds_v: Vec<f64> = []
+    let seeds_k: Vec<f64> = []
+
+    // Hanes-Woolf seed: [S]/v = (1/Vmax)*[S] + Km/Vmax
+    if hw_n >= 2u64 {
+        let hwn = hw_n.to_f64()
+        let x_bar = hw_sum_x / hwn
+        let y_bar = hw_sum_y / hwn
+        let sxx = hw_sum_xx - hw_sum_x * x_bar
+        let sxy = hw_sum_xy - hw_sum_x * y_bar
+        if sxx > 1e-24 {
+            let slope = sxy / sxx
+            let intercept = y_bar - slope * x_bar
+            if slope > 1e-18 && intercept > 0.0 && std.f64.is_finite(slope) && std.f64.is_finite(intercept) {
+                let v0 = 1.0 / slope
+                let k0 = intercept / slope
+                if std.f64.is_finite(v0) && std.f64.is_finite(k0) && v0 > 0.0 && k0 > 0.0 {
+                    seeds_v.push(v0)
+                    seeds_k.push(k0)
+                }
+            }
+        }
+    }
+
+    // Safe fallback multi-starts spanning plausible Km scales
+    seeds_v.push(max_r * 1.15)
+    seeds_k.push(std.f64.max(med_s, 1e-6))
+    seeds_v.push(max_r * 1.25)
+    seeds_k.push(std.f64.max(med_s * 0.25, 1e-6))
+    seeds_v.push(max_r * 2.0)
+    seeds_k.push(std.f64.max(max_s, 1e-6))
+
+    let best_v = seeds_v[0u64]
+    let best_k = seeds_k[0u64]
+    let best_sse = 1.0e308
+    let best_it: u64 = 0u64
+
+    for si in 0u64..seeds_v.len() {
+        let (vf, kf, ssef, itf) = mm_lm_refine(substrate, rate, seeds_v[si], seeds_k[si])
+        if std.f64.is_finite(ssef) && ssef < best_sse {
+            best_v = vf
+            best_k = kf
+            best_sse = ssef
+            best_it = itf
+        }
+    }
+    if !std.f64.is_finite(best_v) || !std.f64.is_finite(best_k) || best_v <= 0.0 || best_k <= 0.0 {
+        fail .DidNotConverge { detail: "Michaelis-Menten fit failed to converge" }
+    }
+
+    let preds: Vec<f64> = []
+    for i in 0u64..n {
+        let s = substrate[i]
+        preds.push(best_v * s / (best_k + s))
+    }
+    let (r2, rmse) = compute_r2_rmse(rate, preds.view_of())
+    MmResult {
+        vmax: best_v,
+        km: best_k,
+        r_squared: r2,
+        rmse: rmse,
+        iterations: best_it,
+    }
+}
+
+// ============================================================================
+// 4-Parameter Logistic Hill Dose-Response
+// ============================================================================
+
+priv fn hill_eval(ln_x: f64, bottom: f64, top: f64, ln_ec50: f64, hill_slope: f64) -> f64 {
+    let z = std.f64.clamp(hill_slope * (ln_x - ln_ec50), -60.0, 60.0)
+    let g = 1.0 / (1.0 + fexp(z))
+    bottom + (top - bottom) * g
+}
+
+priv fn hill_sse(ln_doses: [f64], resp: [f64], bottom: f64, top: f64, ln_ec50: f64, h: f64) -> f64 {
+    let sse = 0.0
+    for i in 0u64..ln_doses.len() {
+        let f = hill_eval(ln_doses[i], bottom, top, ln_ec50, h)
+        let r = resp[i] - f
+        sse += r * r
+    }
+    sse
+}
+
+priv fn hill_lm_refine(
+    ln_doses: [f64],
+    resp: [f64],
+    min_ld: f64,
+    max_ld: f64,
+    b_init: f64,
+    t_init: f64,
+    le_init: f64,
+    h_init: f64,
+) -> (f64, f64, f64, f64, f64, u64) {
+    let n = ln_doses.len()
+    let b = b_init
+    let t = t_init
+    let le = le_init
+    let h = h_init
+    let sse = hill_sse(ln_doses, resp, b, t, le, h)
+    let lam = 1e-3
+    let iters: u64 = 0u64
+    let lo_le = min_ld - 10.0
+    let hi_le = max_ld + 10.0
+
+    for it in 0u64..150u64 {
+        iters = it + 1u64
+        let jtj: Vec<f64> = Vec.filled(16u64, 0.0)
+        let grad: Vec<f64> = Vec.filled(4u64, 0.0)
+        let span = t - b
+
+        for i in 0u64..n {
+            let dl = ln_doses[i] - le
+            let z = std.f64.clamp(h * dl, -60.0, 60.0)
+            let g = 1.0 / (1.0 + fexp(z))
+            let f = b + span * g
+            let r = resp[i] - f
+            let gg = g * (1.0 - g)
+
+            let j0 = 1.0 - g
+            let j1 = g
+            let j2 = span * h * gg
+            let j3 = -span * dl * gg
+
+            let jv: Vec<f64> = [j0, j1, j2, j3]
+            for p in 0u64..4u64 {
+                grad[p] += jv[p] * r
+                for q in 0u64..4u64 {
+                    jtj[p * 4u64 + q] += jv[p] * jv[q]
+                }
+            }
+        }
+        for p in 0u64..4u64 {
+            let diag = jtj[p * 4u64 + p]
+            jtj[p * 4u64 + p] = diag + lam * std.f64.max(diag, 1e-10)
+        }
+        let step_opt = solve_4x4(mut jtj, mut grad)
+        let step = match step_opt {
+            .Some(sv) => sv
+            .None => {
+                lam = std.f64.min(lam * 10.0, 1e12)
+                if lam >= 1e12 { break }
+                continue
+            }
+        }
+        let b_new = b + step[0u64]
+        let t_new = t + step[1u64]
+        let le_new = std.f64.clamp(le + step[2u64], lo_le, hi_le)
+        let h_raw = h + step[3u64]
+        let h_new = if std.f64.abs(h_raw) < 0.05 {
+            if h >= 0.0 { 0.05 } else { -0.05 }
+        } else {
+            std.f64.clamp(h_raw, -20.0, 20.0)
+        }
+        let sse_new = hill_sse(ln_doses, resp, b_new, t_new, le_new, h_new)
+        if std.f64.is_finite(sse_new) && sse_new <= sse {
+            let diff_sse = sse - sse_new
+            let max_step = std.f64.max(
+                std.f64.max(std.f64.abs(step[0u64]), std.f64.abs(step[1u64])),
+                std.f64.max(std.f64.abs(step[2u64]), std.f64.abs(step[3u64])),
+            )
+            b = b_new
+            t = t_new
+            le = le_new
+            h = h_new
+            sse = sse_new
+            lam = std.f64.max(lam * 0.25, 1e-12)
+            if max_step < 1e-10 || diff_sse <= 1e-15 * std.f64.max(sse, 1.0) {
+                break
+            }
+        } else {
+            lam = std.f64.min(lam * 10.0, 1e12)
+            if lam >= 1e12 {
+                break
+            }
+        }
+    }
+    (b, t, le, h, sse, iters)
+}
+
+/// Fit 4-parameter logistic Hill curve `y = bottom + (top - bottom) / (1 + (x/EC50)^h)`
+/// in `ln(EC50)` space via multi-start grid seeding + damped Levenberg-Marquardt.
+pub fn fit_hill_4pl(dose: [f64], response: [f64]) -> HillResult fails { KineticsError } {
+    let n = dose.len()
+    if n < 4u64 {
+        fail .InvalidInput { detail: "4PL Hill fit requires at least 4 data points" }
+    }
+    if response.len() != n {
+        fail .InvalidInput { detail: "dose and response arrays must have equal length" }
+    }
+    let ln_doses: Vec<f64> = []
+    let min_ld = 1.0e300
+    let max_ld = -1.0e300
+    let min_r = 1.0e300
+    let max_r = -1.0e300
+    for i in 0u64..n {
+        let d = dose[i]
+        let r = response[i]
+        if !std.f64.is_finite(d) || d <= 0.0 {
+            fail .InvalidInput { detail: "dose values must be finite and > 0" }
+        }
+        if !std.f64.is_finite(r) {
+            fail .InvalidInput { detail: "response values must be finite" }
+        }
+        let ld = std.f64.ln(d)
+        ln_doses.push(ld)
+        if ld < min_ld { min_ld = ld }
+        if ld > max_ld { max_ld = ld }
+        if r < min_r { min_r = r }
+        if r > max_r { max_r = r }
+    }
+    if max_ld - min_ld < 1e-12 {
+        fail .InvalidInput { detail: "at least 2 distinct dose values are required" }
+    }
+    if max_r - min_r <= 1e-15 {
+        fail .InvalidInput { detail: "response values are constant; EC50 is unidentifiable" }
+    }
+
+    // Multi-start grid search over ln(EC50) and signed hill slope
+    let slopes: Vec<f64> = [0.5, 1.0, 1.5, 2.5, -0.5, -1.0, -1.5, -2.5]
+    let best_pos_sse = 1.0e308
+    let best_pos_le = 0.5 * (min_ld + max_ld)
+    let best_pos_h = 1.0
+    let best_neg_sse = 1.0e308
+    let best_neg_le = 0.5 * (min_ld + max_ld)
+    let best_neg_h = -1.0
+
+    for gi in 0u64..9u64 {
+        let frac = gi.to_f64() / 8.0
+        let le_c = min_ld + frac * (max_ld - min_ld)
+        for h_c in slopes {
+            let s = hill_sse(ln_doses.view_of(), response, min_r, max_r, le_c, h_c)
+            if h_c > 0.0 && s < best_pos_sse {
+                best_pos_sse = s
+                best_pos_le = le_c
+                best_pos_h = h_c
+            } else if h_c < 0.0 && s < best_neg_sse {
+                best_neg_sse = s
+                best_neg_le = le_c
+                best_neg_h = h_c
+            }
+        }
+    }
+
+    let (b1, t1, le1, h1, s1, it1) = hill_lm_refine(
+        ln_doses.view_of(), response, min_ld, max_ld, min_r, max_r, best_pos_le, best_pos_h
+    )
+    let (b2, t2, le2, h2, s2, it2) = hill_lm_refine(
+        ln_doses.view_of(), response, min_ld, max_ld, min_r, max_r, best_neg_le, best_neg_h
+    )
+    let b = b1
+    let t = t1
+    let le = le1
+    let h = h1
+    let iters = it1
+    if std.f64.is_finite(s2) && s2 < s1 {
+        b = b2
+        t = t2
+        le = le2
+        h = h2
+        iters = it2
+    }
+    let ec50 = fexp(le)
+    if !std.f64.is_finite(ec50) || ec50 <= 0.0 || !std.f64.is_finite(b) || !std.f64.is_finite(t) || !std.f64.is_finite(h) {
+        fail .DidNotConverge { detail: "4PL Hill fit failed to converge to finite parameters" }
+    }
+
+    let preds: Vec<f64> = []
+    for i in 0u64..n {
+        preds.push(hill_eval(ln_doses[i], b, t, le, h))
+    }
+    let (r2, rmse) = compute_r2_rmse(response, preds.view_of())
+    HillResult {
+        bottom: b,
+        top: t,
+        ec50: ec50,
+        hill_slope: h,
+        r_squared: r2,
+        rmse: rmse,
+        iterations: iters,
+    }
+}
+
+pub fn cooperativity_label(hill_slope: f64) -> str {
+    let ah = std.f64.abs(hill_slope)
+    if ah > 1.05 {
+        "positive"
+    } else if ah < 0.95 {
+        "negative"
+    } else {
+        "non_cooperative"
+    }
+}
+
+// ============================================================================
+// Arrhenius & Eyring Transition-State
+// ============================================================================
+
+priv fn linear_ols(xs: [f64], ys: [f64]) -> (f64, f64, f64) fails { KineticsError } {
+    let n = xs.len()
+    let nf = n.to_f64()
+    let sx = 0.0
+    let sy = 0.0
+    for i in 0u64..n {
+        sx += xs[i]
+        sy += ys[i]
+    }
+    let mx = sx / nf
+    let my = sy / nf
+    let sxx = 0.0
+    let sxy = 0.0
+    let syy = 0.0
+    for i in 0u64..n {
+        let dx = xs[i] - mx
+        let dy = ys[i] - my
+        sxx += dx * dx
+        sxy += dx * dy
+        syy += dy * dy
+    }
+    if !std.f64.is_finite(sxx) || sxx <= 1e-30 {
+        fail .InvalidInput { detail: "temperature values must span at least 2 distinct points" }
+    }
+    let slope = sxy / sxx
+    let intercept = my - slope * mx
+    let ss_res = 0.0
+    for i in 0u64..n {
+        let err = ys[i] - (intercept + slope * xs[i])
+        ss_res += err * err
+    }
+    let r2 = if syy > 1e-30 {
+        1.0 - ss_res / syy
+    } else if ss_res < 1e-30 {
+        1.0
+    } else {
+        0.0
+    }
+    (intercept, slope, r2)
+}
+
+/// Fit Arrhenius (`ln k = ln A - Ea/(R*T)`) and Eyring (`ln(k/T) = ln(kB/h) + dS/R - dH/(R*T)`).
+pub fn fit_arrhenius_eyring(temp_k: [f64], rate_k: [f64]) -> ArrheniusResult fails { KineticsError } {
+    let n = temp_k.len()
+    if n < 2u64 {
+        fail .InvalidInput { detail: "Arrhenius fit requires at least 2 data points" }
+    }
+    if rate_k.len() != n {
+        fail .InvalidInput { detail: "temp_k and rate_k arrays must have equal length" }
+    }
+    let inv_t: Vec<f64> = []
+    let ln_k: Vec<f64> = []
+    let ln_k_t: Vec<f64> = []
+    for i in 0u64..n {
+        let tk = temp_k[i]
+        let rk = rate_k[i]
+        if !std.f64.is_finite(tk) || tk <= 0.0 {
+            fail .InvalidInput { detail: "temp_k values must be finite and > 0 K" }
+        }
+        if !std.f64.is_finite(rk) || rk <= 0.0 {
+            fail .InvalidInput { detail: "rate_k values must be finite and > 0" }
+        }
+        inv_t.push(1.0 / tk)
+        ln_k.push(std.f64.ln(rk))
+        ln_k_t.push(std.f64.ln(rk / tk))
+    }
+    let (ln_a, slope_a, r2_a) = linear_ols(inv_t.view_of(), ln_k.view_of())?
+    let (int_e, slope_e, _) = linear_ols(inv_t.view_of(), ln_k_t.view_of())?
+
+    let ea_kj_mol = -slope_a * R_GAS_J_MOL_K / 1000.0
+    let delta_h_kj_mol = -slope_e * R_GAS_J_MOL_K / 1000.0
+    let ln_kb_h = std.f64.ln(K_BOLTZMANN / H_PLANCK)
+    let delta_s_j_mol_k = (int_e - ln_kb_h) * R_GAS_J_MOL_K
+    let delta_g_298_kj_mol = delta_h_kj_mol - 298.15 * delta_s_j_mol_k / 1000.0
+
+    ArrheniusResult {
+        ea_kj_mol: ea_kj_mol,
+        ln_a: ln_a,
+        slope: slope_a,
+        delta_h_kj_mol: delta_h_kj_mol,
+        delta_s_j_mol_k: delta_s_j_mol_k,
+        delta_g_298_kj_mol: delta_g_298_kj_mol,
+        r_squared: r2_a,
+    }
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn push_json_f64(mut out: std.bytes.Bytes, x: f64, decimals: u8) {
+    if !std.f64.is_finite(x) {
+        out.push_str("null")
+        return
+    }
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, decimals)
+    out.push_str(s)
+}
+
+priv fn write_error_json(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+priv fn read_f64_array(c: std.json.Cursor, key: str) -> Vec<f64> fails { KineticsError, std.json.Bad } {
+    let out: Vec<f64> = []
+    if c.opt_field(key)? is .Some(arr) {
+        let cur = arr
+        while cur.next_elem()? is .Some(elem) {
+            out.push(elem.as_f64()?)
+        }
+    } else {
+        fail .InvalidInput { detail: "missing required array field: $key" }
+    }
+    out
+}
+
+priv fn opt_f64_field(c: std.json.Cursor, key: str) -> Option<f64> fails { std.json.Bad } {
+    if c.opt_field(key)? is .Some(fc) {
+        .Some(fc.as_f64()?)
+    } else {
+        .None
+    }
+}
+
+/// Evaluate a JSON kinetics fitting request and write UTF-8 JSON into `out`.
+pub fn fit_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let op = c.str_or("op", "") catch {
+        std.json.Bad { .. } => {
+            write_error_json(mut out, "invalid JSON input")
+            return
+        }
+    }
+    try {
+        match op {
+            "mm" => {
+                let substrate = read_f64_array(c, "substrate") catch {
+                    KineticsError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    KineticsError.DidNotConverge { detail } => { write_error_json(mut out, detail); return }
+                    std.json.Bad { .. } => { write_error_json(mut out, "invalid substrate array"); return }
+                }
+                let rate = read_f64_array(c, "rate") catch {
+                    KineticsError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    KineticsError.DidNotConverge { detail } => { write_error_json(mut out, detail); return }
+                    std.json.Bad { .. } => { write_error_json(mut out, "invalid rate array"); return }
+                }
+                let res = fit_michaelis_menten(substrate.view_of(), rate.view_of()) catch {
+                    KineticsError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    KineticsError.DidNotConverge { detail } => { write_error_json(mut out, detail); return }
+                }
+                let enzyme_opt = opt_f64_field(c, "enzyme_conc")?
+                let inh_mode_s = std.text.ascii_lower_str(c.str_or("inhibitor_mode", "")?.trim())
+                let inh_conc_opt = opt_f64_field(c, "inhibitor_conc")?
+                let ki_opt = opt_f64_field(c, "ki")?
+                let ki_prime_opt = opt_f64_field(c, "ki_prime")?
+
+                // Validate optional enzyme_conc
+                let has_kcat = false
+                let kcat = 0.0
+                let kcat_over_km = 0.0
+                if enzyme_opt is .Some(e_conc) {
+                    if !std.f64.is_finite(e_conc) || e_conc <= 0.0 {
+                        write_error_json(mut out, "enzyme_conc must be finite and > 0")
+                        return
+                    }
+                    has_kcat = true
+                    kcat = res.vmax / e_conc
+                    kcat_over_km = kcat / res.km
+                }
+
+                // Validate optional inhibitor model
+                let has_inh = false
+                let mode_out = "none"
+                let vmax_app = res.vmax
+                let km_app = res.km
+                let alpha = 1.0
+                let alpha_prime = 1.0
+                if inh_mode_s.len() > 0u64 && inh_mode_s != "none" {
+                    let i_conc = match inh_conc_opt {
+                        .Some(v) => v
+                        .None => { write_error_json(mut out, "inhibitor_conc is required for inhibitor_mode"); return }
+                    }
+                    let ki = match ki_opt {
+                        .Some(v) => v
+                        .None => { write_error_json(mut out, "ki is required for inhibitor_mode"); return }
+                    }
+                    if !std.f64.is_finite(i_conc) || i_conc < 0.0 {
+                        write_error_json(mut out, "inhibitor_conc must be finite and >= 0")
+                        return
+                    }
+                    if !std.f64.is_finite(ki) || ki <= 0.0 {
+                        write_error_json(mut out, "ki must be finite and > 0")
+                        return
+                    }
+                    has_inh = true
+                    alpha = 1.0 + i_conc / ki
+                    match inh_mode_s {
+                        "competitive" => {
+                            mode_out = "competitive"
+                            vmax_app = res.vmax
+                            km_app = res.km * alpha
+                        }
+                        "uncompetitive" => {
+                            mode_out = "uncompetitive"
+                            alpha_prime = 1.0 + i_conc / ki
+                            vmax_app = res.vmax / alpha_prime
+                            km_app = res.km / alpha_prime
+                        }
+                        "mixed" => {
+                            let kip = match ki_prime_opt {
+                                .Some(v) => v
+                                .None => { write_error_json(mut out, "ki_prime is required for mixed inhibition"); return }
+                            }
+                            if !std.f64.is_finite(kip) || kip <= 0.0 {
+                                write_error_json(mut out, "ki_prime must be finite and > 0")
+                                return
+                            }
+                            mode_out = "mixed"
+                            alpha_prime = 1.0 + i_conc / kip
+                            vmax_app = res.vmax / alpha_prime
+                            km_app = res.km * alpha / alpha_prime
+                        }
+                        _ => {
+                            write_error_json(mut out, "inhibitor_mode must be competitive|uncompetitive|mixed")
+                            return
+                        }
+                    }
+                }
+
+                let svg = render_mm_svg(substrate.view_of(), rate.view_of(), res.vmax, res.km)
+                out.push_str("{\"ok\":true,\"op\":\"mm\",\"vmax\":")
+                push_json_f64(mut out, res.vmax, 6u8)
+                out.push_str(",\"km\":")
+                push_json_f64(mut out, res.km, 6u8)
+                out.push_str(",\"r_squared\":")
+                push_json_f64(mut out, res.r_squared, 6u8)
+                out.push_str(",\"rmse\":")
+                push_json_f64(mut out, res.rmse, 6u8)
+                out.push_str(",\"iterations\":")
+                out.push_u64(res.iterations)
+                if has_kcat {
+                    out.push_str(",\"kcat\":")
+                    push_json_f64(mut out, kcat, 6u8)
+                    out.push_str(",\"kcat_over_km\":")
+                    push_json_f64(mut out, kcat_over_km, 6u8)
+                }
+                if has_inh {
+                    out.push_str(",\"inhibitor_mode\":")
+                    std.json.push_str(mut out, mode_out)
+                    out.push_str(",\"alpha\":")
+                    push_json_f64(mut out, alpha, 6u8)
+                    if mode_out == "uncompetitive" || mode_out == "mixed" {
+                        out.push_str(",\"alpha_prime\":")
+                        push_json_f64(mut out, alpha_prime, 6u8)
+                    }
+                    out.push_str(",\"vmax_app\":")
+                    push_json_f64(mut out, vmax_app, 6u8)
+                    out.push_str(",\"km_app\":")
+                    push_json_f64(mut out, km_app, 6u8)
+                }
+                out.push_str(",\"svg\":")
+                std.json.push_str(mut out, svg)
+                out.push_str("}")
+            }
+            "hill" => {
+                let dose = read_f64_array(c, "dose") catch {
+                    KineticsError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    KineticsError.DidNotConverge { detail } => { write_error_json(mut out, detail); return }
+                    std.json.Bad { .. } => { write_error_json(mut out, "invalid dose array"); return }
+                }
+                let response = read_f64_array(c, "response") catch {
+                    KineticsError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    KineticsError.DidNotConverge { detail } => { write_error_json(mut out, detail); return }
+                    std.json.Bad { .. } => { write_error_json(mut out, "invalid response array"); return }
+                }
+                let res = fit_hill_4pl(dose.view_of(), response.view_of()) catch {
+                    KineticsError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    KineticsError.DidNotConverge { detail } => { write_error_json(mut out, detail); return }
+                }
+                let coop = cooperativity_label(res.hill_slope)
+                let sub_opt = opt_f64_field(c, "substrate_conc")?
+                let km_opt = opt_f64_field(c, "km")?
+                let has_ki = false
+                let ki_cp = 0.0
+                if sub_opt is .Some(sc) {
+                    if km_opt is .Some(kmv) {
+                        if !std.f64.is_finite(sc) || sc < 0.0 || !std.f64.is_finite(kmv) || kmv <= 0.0 {
+                            write_error_json(mut out, "Cheng-Prusoff requires finite substrate_conc >= 0 and km > 0")
+                            return
+                        }
+                        has_ki = true
+                        ki_cp = res.ec50 / (1.0 + sc / kmv)
+                    } else {
+                        write_error_json(mut out, "km is required alongside substrate_conc for Cheng-Prusoff Ki")
+                        return
+                    }
+                } else if km_opt is .Some(_) {
+                    write_error_json(mut out, "substrate_conc is required alongside km for Cheng-Prusoff Ki")
+                    return
+                }
+
+                let svg = render_hill_svg(
+                    dose.view_of(), response.view_of(), res.bottom, res.top, res.ec50, res.hill_slope
+                )
+                out.push_str("{\"ok\":true,\"op\":\"hill\",\"bottom\":")
+                push_json_f64(mut out, res.bottom, 6u8)
+                out.push_str(",\"top\":")
+                push_json_f64(mut out, res.top, 6u8)
+                out.push_str(",\"ec50\":")
+                push_json_f64(mut out, res.ec50, 8u8)
+                out.push_str(",\"hill_slope\":")
+                push_json_f64(mut out, res.hill_slope, 6u8)
+                out.push_str(",\"cooperativity\":")
+                std.json.push_str(mut out, coop)
+                if has_ki {
+                    out.push_str(",\"ki\":")
+                    push_json_f64(mut out, ki_cp, 8u8)
+                }
+                out.push_str(",\"r_squared\":")
+                push_json_f64(mut out, res.r_squared, 6u8)
+                out.push_str(",\"rmse\":")
+                push_json_f64(mut out, res.rmse, 6u8)
+                out.push_str(",\"iterations\":")
+                out.push_u64(res.iterations)
+                out.push_str(",\"svg\":")
+                std.json.push_str(mut out, svg)
+                out.push_str("}")
+            }
+            "arrhenius" => {
+                let temp_k = read_f64_array(c, "temp_k") catch {
+                    KineticsError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    KineticsError.DidNotConverge { detail } => { write_error_json(mut out, detail); return }
+                    std.json.Bad { .. } => { write_error_json(mut out, "invalid temp_k array"); return }
+                }
+                let rate_k = read_f64_array(c, "rate_k") catch {
+                    KineticsError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    KineticsError.DidNotConverge { detail } => { write_error_json(mut out, detail); return }
+                    std.json.Bad { .. } => { write_error_json(mut out, "invalid rate_k array"); return }
+                }
+                let res = fit_arrhenius_eyring(temp_k.view_of(), rate_k.view_of()) catch {
+                    KineticsError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    KineticsError.DidNotConverge { detail } => { write_error_json(mut out, detail); return }
+                }
+                let svg = render_arrhenius_svg(
+                    temp_k.view_of(), rate_k.view_of(), res.ln_a, res.slope, res.ea_kj_mol
+                )
+                out.push_str("{\"ok\":true,\"op\":\"arrhenius\",\"ea_kj_mol\":")
+                push_json_f64(mut out, res.ea_kj_mol, 6u8)
+                out.push_str(",\"ln_a\":")
+                push_json_f64(mut out, res.ln_a, 6u8)
+                out.push_str(",\"delta_h_kj_mol\":")
+                push_json_f64(mut out, res.delta_h_kj_mol, 6u8)
+                out.push_str(",\"delta_s_j_mol_k\":")
+                push_json_f64(mut out, res.delta_s_j_mol_k, 6u8)
+                out.push_str(",\"delta_g_298_kj_mol\":")
+                push_json_f64(mut out, res.delta_g_298_kj_mol, 6u8)
+                out.push_str(",\"r_squared\":")
+                push_json_f64(mut out, res.r_squared, 6u8)
+                out.push_str(",\"svg\":")
+                std.json.push_str(mut out, svg)
+                out.push_str("}")
+            }
+            _ => {
+                write_error_json(mut out, "unknown kinetics op (expected mm|hill|arrhenius)")
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => write_error_json(mut out, "malformed JSON field")
+    }
+}
+
+pub fn fit_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024u64)
+    fit_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

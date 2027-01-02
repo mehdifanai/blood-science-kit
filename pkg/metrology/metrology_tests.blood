@@ -1,0 +1,191 @@
+namespace blood_metrology
+
+test "codata_2022_exact_and_empirical_lookup" {
+    let c_opt = lookup_codata("c")
+    assert c_opt is .Some(ce) && ce.exact && std.f64.abs(ce.value - 299792458.0) == 0.0
+    let h_opt = lookup_codata("h")
+    assert h_opt is .Some(he) && he.exact && std.f64.abs(he.value - 6.62607015e-34) < 1e-45
+    let r_opt = lookup_codata("R")
+    assert r_opt is .Some(re) && re.exact && std.f64.abs(re.value - 8.31446261815324) < 1e-12
+    let g_opt = lookup_codata("G")
+    assert g_opt is .Some(ge) && !ge.exact && std.f64.abs(ge.value - 6.67430e-11) < 1e-17
+
+    let full = eval_json("{\"op\":\"codata\"}")
+    assert full.contains("\"ok\":true")
+    assert full.contains("\"symbol\":\"dv_Cs\"")
+    assert full.contains("\"symbol\":\"mu_0\"")
+    assert full.contains("6.62607015e-34")
+
+    let miss = eval_json("{\"op\":\"codata\",\"symbol\":\"nope\"}")
+    assert miss.contains("\"ok\":false")
+}
+
+test "gum_uncorrelated_and_welch_satterthwaite" {
+    let inputs: Vec<GumInput> = [
+        GumInput { name: "m", c: 1.0, u: 0.03, has_dof: true, dof: 10.0 },
+        GumInput { name: "v", c: 1.0, u: 0.04, has_dof: true, dof: 20.0 },
+    ]
+    let empty_corr: Vec<f64> = []
+    let res = gum_propagate(10.0, inputs.view_of(), empty_corr.view_of(), false, 2.0)?
+    assert std.f64.abs(res.combined_u - 0.05) < 1e-12
+    assert std.f64.abs(res.expanded_u - 0.10) < 1e-12
+    assert std.f64.abs(res.variance_contrib_pct[0u64] - 36.0) < 1e-9
+    assert std.f64.abs(res.variance_contrib_pct[1u64] - 64.0) < 1e-9
+    // nu_eff = 0.05^4 / (0.03^4/10 + 0.04^4/20) = 6.25e-6 / (8.1e-8 + 1.28e-7) = 29.9043...
+    assert res.has_nu_eff && std.f64.abs(res.nu_eff - 29.90430622) < 1e-4
+}
+
+test "gum_correlated_and_non_psd_rejection" {
+    let inputs: Vec<GumInput> = [
+        GumInput { name: "x", c: 1.0, u: 0.03, has_dof: false, dof: 0.0 },
+        GumInput { name: "y", c: 1.0, u: 0.04, has_dof: false, dof: 0.0 },
+    ]
+    // r = 0.5 => var = 0.0009 + 0.0016 + 2*0.5*0.0012 = 0.0037 => u = 0.0608276
+    let corr_ok: Vec<f64> = [1.0, 0.5, 0.5, 1.0]
+    let res = gum_propagate(10.0, inputs.view_of(), corr_ok.view_of(), true, 2.0)?
+    assert std.f64.abs(res.combined_u - std.f64.sqrt(0.0037)) < 1e-12
+
+    // Singular boundary PSD matrix r = 1.0 must be accepted: u = 0.03 + 0.04 = 0.07
+    let corr_one: Vec<f64> = [1.0, 1.0, 1.0, 1.0]
+    let res1 = gum_propagate(10.0, inputs.view_of(), corr_one.view_of(), true, 2.0)?
+    assert std.f64.abs(res1.combined_u - 0.07) < 1e-12
+
+    // Famous non-PSD 3x3 correlation matrix must fail closed
+    let bad = eval_json("{\"op\":\"gum\",\"value\":10,\"inputs\":[{\"name\":\"a\",\"c\":1,\"u\":1},{\"name\":\"b\",\"c\":1,\"u\":1},{\"name\":\"c\",\"c\":1,\"u\":1}],\"corr\":[[1,0.9,0.9],[0.9,1,-0.9],[0.9,-0.9,1]]}")
+    assert bad.contains("\"ok\":false")
+    assert bad.contains("positive semi-definite")
+
+    // Asymmetric and out-of-range correlation rejected
+    assert eval_json("{\"op\":\"gum\",\"value\":1,\"inputs\":[{\"name\":\"a\",\"c\":1,\"u\":1},{\"name\":\"b\",\"c\":1,\"u\":1}],\"corr\":[[1,0.2],[0.3,1]]}").contains("\"ok\":false")
+    assert eval_json("{\"op\":\"gum\",\"value\":1,\"inputs\":[{\"name\":\"a\",\"c\":1,\"u\":1},{\"name\":\"b\",\"c\":1,\"u\":1}],\"corr\":[[1,1.2],[1.2,1]]}").contains("\"ok\":false")
+}
+
+test "bipm_parenthesized_formatting_edge_cases" {
+    assert format_bipm(10.024, 0.018) == "10.024(18)"
+    assert format_bipm(10.020, 0.018) == "10.020(18)"
+    assert format_bipm(-10.024, 0.018) == "-10.024(18)"
+    assert format_bipm(0.0, 0.012) == "0.000(12)"
+    assert format_bipm(1234.0, 18.0) == "1234(18)"
+    assert format_bipm(1.2345, 0.0996) == "1.23(10)"
+    let sci = format_bipm(6.67430e-11, 0.00015e-11)
+    assert sci.contains("(15)") && sci.contains("e-11")
+}
+
+test "iapws_water_triple_and_boiling_points" {
+    let tp = iapws_saturation(273.16)?
+    assert std.f64.abs(tp.p_sat_kpa - 0.611657) < 0.005
+    assert std.f64.abs(tp.rho_l_kg_m3 - 999.79) < 0.5
+    assert tp.rho_v_kg_m3 > 0.004 && tp.rho_v_kg_m3 < 0.006
+
+    let bp = iapws_saturation(373.124)?
+    assert std.f64.abs(bp.p_sat_kpa - 101.325) < 0.05
+    assert std.f64.abs(bp.rho_l_kg_m3 - 958.37) < 0.5
+    assert std.f64.abs(bp.rho_v_kg_m3 - 0.5977) < 0.005
+    assert std.f64.abs(bp.h_fg_kj_kg - 2256.44) < 0.5
+
+    let cp = iapws_saturation(647.096)?
+    assert std.f64.abs(cp.p_sat_mpa - 22.064) < 1e-6
+    assert std.f64.abs(cp.h_fg_kj_kg) < 1e-9
+
+    assert eval_json("{\"op\":\"iapws\",\"temp_k\":250}").contains("\"ok\":false")
+    assert eval_json("{\"op\":\"iapws\",\"temp_k\":700}").contains("\"ok\":false")
+}
+
+test "peng_robinson_co2_and_methane" {
+    // Supercritical CO2: 350 K, 10 MPa (Tc=304.1282 K, Pc=7.3773 MPa, omega=0.22394)
+    let co2_sc = peng_robinson(350.0, 10.0, 304.1282, 7.3773, 0.22394)?
+    assert co2_sc.cubic_residual < 1e-12
+    assert co2_sc.z_vapor > 0.45 && co2_sc.z_vapor < 0.85
+    assert co2_sc.molar_vol_l_mol > 0.1 && co2_sc.molar_vol_l_mol < 0.3
+
+    // Subcritical CO2 two-phase region near saturation: 280 K, 4.1 MPa
+    let co2_2p = peng_robinson(280.0, 4.1, 304.1282, 7.3773, 0.22394)?
+    assert co2_2p.root_count == 3u64
+    assert co2_2p.z_liquid < co2_2p.z_vapor
+    assert co2_2p.cubic_residual < 1e-12
+    assert co2_2p.phi_liquid > 0.0 && co2_2p.phi_vapor > 0.0
+
+    // Low-pressure methane approaches ideal gas Z ≈ 1.0 (Tc=190.564, Pc=4.5992, omega=0.01142)
+    let ch4 = peng_robinson(300.0, 0.1, 190.564, 4.5992, 0.01142)?
+    assert std.f64.abs(ch4.z_vapor - 1.0) < 0.005
+    assert ch4.cubic_residual < 1e-12
+}
+
+test "psychrometrics_25c_50rh_standard_atm" {
+    let res = psychrometrics(25.0, 50.0, 101.325)?
+    assert std.f64.abs(res.p_sat_kpa - 3.1698) < 0.01
+    assert std.f64.abs(res.p_v_kpa - 1.5849) < 0.01
+    assert std.f64.abs(res.t_dp_c - 13.89) < 0.1
+    assert std.f64.abs(res.t_wb_c - 17.85) < 0.2
+    assert std.f64.abs(res.w_g_per_kg - 9.883) < 0.05
+    assert std.f64.abs(res.h_kj_per_kg - 50.33) < 0.2
+    assert res.t_dp_c <= res.t_wb_c && res.t_wb_c <= res.t_db_c
+
+    let out = eval_json("{\"op\":\"psychrometrics\",\"t_db_c\":25,\"rh_pct\":50}")
+    assert out.contains("\"ok\":true")
+    assert out.contains("\"press_kpa\":101.325")
+}
+
+test "psychrometrics_saturation_and_subzero" {
+    // At 100% RH, dew point == wet bulb == dry bulb (within Magnus/IAPWS ~0.05 C tolerance)
+    let sat = psychrometrics(20.0, 100.0, 101.325)?
+    assert std.f64.abs(sat.t_wb_c - 20.0) < 1e-6
+    assert std.f64.abs(sat.t_dp_c - 20.0) < 0.05
+    assert std.f64.abs(sat.p_v_kpa - sat.p_sat_kpa) < 1e-9
+
+    // Sub-freezing air at -10 C, 60% RH still obeys ordering and positive humidity ratio
+    let cold = psychrometrics(-10.0, 60.0, 101.325)?
+    assert cold.t_dp_c <= cold.t_wb_c + 1e-4
+    assert cold.t_wb_c <= cold.t_db_c + 1e-4
+    assert cold.w_g_per_kg > 0.5 && cold.w_g_per_kg < 2.0
+    // Vapor pressure >= barometric pressure rejected
+    assert eval_json("{\"op\":\"psychrometrics\",\"t_db_c\":105,\"rh_pct\":100,\"press_kpa\":101.325}").contains("\"ok\":false")
+}
+
+test "metrology_invalid_and_utf8_safety" {
+    assert eval_json("{bad").contains("\"ok\":false")
+    assert eval_json("{\"op\":\"nope\"}").contains("\"ok\":false")
+    assert eval_json("{\"op\":\"psychrometrics\",\"t_db_c\":25,\"rh_pct\":0}").contains("\"ok\":false")
+    assert eval_json("{\"op\":\"psychrometrics\",\"t_db_c\":25,\"rh_pct\":101}").contains("\"ok\":false")
+    assert eval_json("{\"op\":\"peng_robinson\",\"temp_k\":-5,\"press_mpa\":1,\"tc_k\":300,\"pc_mpa\":5,\"omega\":0.1}").contains("\"ok\":false")
+    assert eval_json("{\"op\":\"gum\",\"value\":5,\"inputs\":[]}").contains("\"ok\":false")
+
+    let bad_utf8: Vec<u8> = [0x7Bu8, 0xFFu8, 0xFEu8, 0x7Du8]
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    eval_json_into(bad_utf8.view_of(), mut out)
+    let txt = out.to_str()?
+    assert txt.contains("\"ok\":false")
+}
+
+test "verify_property_peng_robinson_cubic_residual" {
+    verify.property(.{ seed: 202702u64, trials: 100u64, name: "pr_cubic_residual" }) { mut t =>
+        let tr = 0.65 + t.pick(180u64).to_f64() * 0.01
+        let pr = 0.05 + t.pick(250u64).to_f64() * 0.02
+        let tc = 150.0 + t.pick(400u64).to_f64()
+        let pc = 2.0 + t.pick(100u64).to_f64() * 0.1
+        let omega = -0.05 + t.pick(80u64).to_f64() * 0.01
+        let res = peng_robinson(tc * tr, pc * pr, tc, pc, omega) catch {
+            ThermoError.OutOfRange { .. } => return false
+            ThermoError.InvalidInput { .. } => return false
+        }
+        res.cubic_residual < 1e-10
+            && res.z_liquid > 0.0
+            && res.z_vapor >= res.z_liquid
+            && std.f64.is_finite(res.phi_liquid)
+            && std.f64.is_finite(res.phi_vapor)
+    }
+}
+
+test "verify_property_psychrometrics_ordering" {
+    verify.property(.{ seed: 202703u64, trials: 80u64, name: "psychro_ordering" }) { mut t =>
+        let t_db = -10.0 + t.pick(60u64).to_f64()
+        let rh = 5.0 + t.pick(95u64).to_f64()
+        let res = psychrometrics(t_db, rh, 101.325) catch {
+            ThermoError.OutOfRange { .. } => return false
+            ThermoError.InvalidInput { .. } => return false
+        }
+        res.t_dp_c <= res.t_wb_c + 1e-4
+            && res.t_wb_c <= res.t_db_c + 1e-4
+            && res.w_g_per_kg > 0.0
+    }
+}

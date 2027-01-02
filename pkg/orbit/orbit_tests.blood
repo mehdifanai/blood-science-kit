@@ -1,0 +1,213 @@
+namespace blood_orbit
+
+priv fn iss_tle() -> str {
+    "SYNTH-ISS\n1 25544U 98067A   26001.50000000  .00016717  00000-0  29741-3 0  9992\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.49815350485625"
+}
+
+priv fn sunsync_tle() -> str {
+    "SYNTH-SSO\n1 99001U 26001A   26001.50000000  .00000100  00000-0  10000-4 0  9998\n2 99001  98.6000  15.0000 0001000  90.0000   0.0000 14.27350000000013"
+}
+
+test "valid_synthetic_iss_tle_checksum_and_elements" {
+    let rec = parse_tle(iss_tle(), true)?
+    assert rec.name == "SYNTH-ISS"
+    assert rec.catalog_num == 25544u64
+    assert rec.epoch_year == 2026i64
+    assert std.f64.abs(rec.epoch_day - 1.5) < 1e-8
+    assert std.f64.abs(rec.bstar - 2.9741e-4) < 1e-8
+    assert std.f64.abs(rec.inc_deg - 51.6416) < 1e-4
+    assert std.f64.abs(rec.raan_deg - 247.4627) < 1e-4
+    assert std.f64.abs(rec.ecc - 0.0006703) < 1e-7
+    assert std.f64.abs(rec.argp_deg - 130.5360) < 1e-4
+    assert std.f64.abs(rec.mean_anom_deg - 325.0288) < 1e-4
+    assert std.f64.abs(rec.n_rev_day - 15.49815350) < 1e-8
+    assert rec.rev_num == 48562u64
+    assert rec.line1_checksum_ok && rec.line2_checksum_ok
+
+    // Check 2-line form without title
+    let two_line = "1 25544U 98067A   26001.50000000  .00016717  00000-0  29741-3 0  9992\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.49815350485625"
+    let rec2 = parse_tle(two_line, true)?
+    assert rec2.catalog_num == 25544u64
+    assert rec2.name.is_empty()
+}
+
+test "corrupted_tle_checksum_rejected_and_optional_bypass" {
+    let bad = "SYNTH-ISS\n1 25544U 98067A   26001.50000000  .00016717  00000-0  29741-3 0  9999\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.49815350485625"
+    let rejected = try {
+        let _ = parse_tle(bad, true)?
+        false
+    } catch {
+        OrbitError.ChecksumError { .. } => true
+        OrbitError.ParseError { .. } => false
+        OrbitError.InvalidElement { .. } => false
+        OrbitError.ConvergenceError { .. } => false
+    }
+    assert rejected
+
+    // Bypassing checksum verification succeeds with line1_checksum_ok == false
+    let rec = parse_tle(bad, false)?
+    assert !rec.line1_checksum_ok
+    assert rec.line2_checksum_ok
+}
+
+test "bad_tle_length_and_line_num_rejected" {
+    let short_tle = "1 25544U 98067A\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.49815350485625"
+    let short_err = try {
+        let _ = parse_tle(short_tle, true)?
+        false
+    } catch {
+        OrbitError.ParseError { .. } => true
+        OrbitError.ChecksumError { .. } => false
+        OrbitError.InvalidElement { .. } => false
+        OrbitError.ConvergenceError { .. } => false
+    }
+    assert short_err
+
+    let bad_prefix = "9 25544U 98067A   26001.50000000  .00016717  00000-0  29741-3 0  9992\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.49815350485625"
+    let prefix_err = try {
+        let _ = parse_tle(bad_prefix, false)?
+        false
+    } catch {
+        OrbitError.ParseError { .. } => true
+        OrbitError.ChecksumError { .. } => false
+        OrbitError.InvalidElement { .. } => false
+        OrbitError.ConvergenceError { .. } => false
+    }
+    assert prefix_err
+}
+
+test "eccentricity_ge_one_rejected" {
+    let bad_e1 = try {
+        let _ = solve_kepler(1.0, 1.0)?
+        false
+    } catch {
+        OrbitError.InvalidElement { .. } => true
+        OrbitError.ParseError { .. } => false
+        OrbitError.ChecksumError { .. } => false
+        OrbitError.ConvergenceError { .. } => false
+    }
+    assert bad_e1
+
+    let bad_e2 = try {
+        let _ = compute_j2_rates(51.6, 1.25, 15.5)?
+        false
+    } catch {
+        OrbitError.InvalidElement { .. } => true
+        OrbitError.ParseError { .. } => false
+        OrbitError.ChecksumError { .. } => false
+        OrbitError.ConvergenceError { .. } => false
+    }
+    assert bad_e2
+
+    let bad_json = propagate_json("{\"n_rev_day\":15.5,\"ecc\":1.1,\"inc_deg\":51.6}")
+    assert bad_json.contains("\"ok\":false")
+}
+
+test "kepler_solver_circular_and_eccentric_residuals" {
+    // Circular orbit: E == M
+    let e0 = solve_kepler(1.234567, 0.0)?
+    assert std.f64.abs(e0 - 1.234567) < 1e-12
+
+    // High-eccentricity Molniya-like orbit e = 0.74
+    let m1 = 0.35
+    let e1 = solve_kepler(m1, 0.74)?
+    assert std.f64.abs((e1 - 0.74 * std.f64.sin(e1)) - m1) < 1e-10
+
+    // Extreme eccentricity e = 0.96
+    let m2 = 0.08
+    let e2 = solve_kepler(m2, 0.96)?
+    assert std.f64.abs((e2 - 0.96 * std.f64.sin(e2)) - m2) < 1e-10
+
+    // Vis-viva invariant on ECI state vector
+    let a = 26560.0
+    let (r, v) = elements_to_eci(a, 0.74, 63.4 * DEG_TO_RAD, 0.5, 4.7, m1)?
+    let r_mag = std.f64.sqrt(r.x * r.x + r.y * r.y + r.z * r.z)
+    let v2 = v.x * v.x + v.y * v.y + v.z * v.z
+    let spec_energy = 0.5 * v2 - MU_KM3_S2 / r_mag
+    let expected_energy = -MU_KM3_S2 / (2.0 * a)
+    assert std.f64.abs(spec_energy - expected_energy) < 1e-9
+}
+
+test "j2_sunsync_raan_drift_matches_09856" {
+    let sso = parse_tle(sunsync_tle(), true)?
+    let rates = compute_j2_rates(sso.inc_deg, sso.ecc, sso.n_rev_day)?
+    // Sun-synchronous nodal precession should be ~ +0.9856 deg/day (eastward, sun-tracking)
+    assert std.f64.abs(rates.raan_dot_deg_day - 0.9856) < 0.02
+    assert rates.perigee_alt_km > 780.0 && rates.perigee_alt_km < 820.0
+    assert rates.period_min > 99.0 && rates.period_min < 103.0
+
+    // ISS-like prograde LEO should regress westward (negative raan_dot around -5 deg/day)
+    let iss = parse_tle(iss_tle(), true)?
+    let iss_rates = compute_j2_rates(iss.inc_deg, iss.ecc, iss.n_rev_day)?
+    assert iss_rates.raan_dot_deg_day < -4.5 && iss_rates.raan_dot_deg_day > -5.5
+}
+
+test "ground_track_bounds_and_observer_elevation" {
+    let iss = parse_tle(iss_tle(), true)?
+    let rates = compute_j2_rates(iss.inc_deg, iss.ecc, iss.n_rev_day)?
+    let obs = ObserverSpec { lat_deg: 0.0, lon_deg: 0.0, alt_m: 0.0, mask_deg: 10.0 }
+    let (_, _, track) = propagate_track(iss, rates, 0.0, 95.0, 5.0, obs)?
+    assert track.len() == 20u64
+    for p in track {
+        assert p.lat_deg >= -90.0 && p.lat_deg <= 90.0
+        assert p.lon_deg >= -180.0 && p.lon_deg <= 180.0
+        assert p.alt_km > 350.0 && p.alt_km < 460.0
+        assert p.az_deg >= 0.0 && p.az_deg < 360.0
+        assert p.el_deg >= -90.0 && p.el_deg <= 90.0
+        assert p.range_km > 0.0
+    }
+    // Overhead satellite must give ~90 deg elevation and visible == true
+    let sat_ecef = geodetic_to_ecef(41.25, -95.93, 420.0)
+    let topo = compute_topocentric(sat_ecef, ObserverSpec { lat_deg: 41.25, lon_deg: -95.93, alt_m: 300.0, mask_deg: 10.0 })
+    assert std.f64.abs(topo.el_deg - 90.0) < 0.01
+    assert topo.visible
+    assert std.f64.abs(topo.range_km - 419.7) < 0.5
+}
+
+test "orbit_svg_dateline_split_and_no_inline_style" {
+    let pts: Vec<TrackPoint> = [
+        TrackPoint { t_min: 0.0, lat_deg: 10.0, lon_deg: 175.0, alt_km: 410.0, az_deg: 0.0, el_deg: -10.0, range_km: 3000.0, visible: false },
+        TrackPoint { t_min: 5.0, lat_deg: 15.0, lon_deg: -175.0, alt_km: 410.0, az_deg: 90.0, el_deg: 25.0, range_km: 900.0, visible: true },
+    ]
+    let obs = ObserverSpec { lat_deg: 14.0, lon_deg: -174.0, alt_m: 0.0, mask_deg: 10.0 }
+    let svg = render_ground_track_svg("TEST<SAT>", pts.view_of(), true, obs)
+    assert svg.starts_with("<svg ") && svg.contains("</svg>")
+    assert svg.contains("TEST&lt;SAT&gt;")
+    assert !svg.contains("style=")
+    // Dateline crossing (175 -> -175, |dlon| = 350 > 180) must split into 2 <polyline> elements
+    let first_pl = try { svg.find("<polyline")? } catch { NotFound {} => 999999u64 }
+    let rest = svg[(first_pl + 9u64)..svg.len()]
+    assert rest.contains("<polyline")
+}
+
+test "json_error_guards_malformed_and_negative_step" {
+    let ok = propagate_json("{\"tle\":\"SYNTH-ISS\\n1 25544U 98067A   26001.50000000  .00016717  00000-0  29741-3 0  9992\\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.49815350485625\",\"obs_lat_deg\":41.25,\"obs_lon_deg\":-95.93,\"duration_min\":60,\"step_min\":10}")
+    assert ok.contains("\"ok\":true")
+    assert ok.contains("\"model\":\"kepler_j2_secular\"")
+    assert ok.contains("\"ground_track\"")
+    assert ok.contains("\"svg\"")
+    assert !ok.contains("style=")
+
+    assert propagate_json("{bad json").contains("\"ok\":false")
+    assert propagate_json("{\"n_rev_day\":15.5,\"step_min\":-5}").contains("\"ok\":false")
+    assert propagate_json("{\"n_rev_day\":15.5,\"duration_min\":5000}").contains("\"ok\":false")
+    assert propagate_json("{\"n_rev_day\":15.5,\"obs_lat_deg\":120,\"obs_lon_deg\":0}").contains("\"ok\":false")
+}
+
+test "verify_property_kepler_residual_below_1e10" {
+    verify.property(.{ seed: 202702u64, trials: 120u64, name: "kepler_residual_lt_1e10" }) { mut t =>
+        let e_int = t.pick(990u64)
+        let ecc = e_int.to_f64() / 1000.0
+        let m_int = t.pick(6283u64)
+        let m_rad = (m_int.to_f64() / 1000.0) - std.f64.PI
+        let e_anom = solve_kepler(m_rad, ecc) catch {
+            OrbitError.ParseError { .. } => return false
+            OrbitError.ChecksumError { .. } => return false
+            OrbitError.InvalidElement { .. } => return false
+            OrbitError.ConvergenceError { .. } => return false
+        }
+        let diff = (e_anom - ecc * std.f64.sin(e_anom)) - m_rad
+        let wrapped = diff - std.f64.TAU * std.f64.round(diff / std.f64.TAU)
+        std.f64.abs(wrapped) < 1e-10
+    }
+}

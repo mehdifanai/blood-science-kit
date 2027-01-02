@@ -1,0 +1,863 @@
+namespace blood_orbit
+
+pub const VERSION: str = "0.2.0"
+pub const MODEL_NAME: str = "kepler_j2_secular"
+pub const MODEL_NOTE: str = "Analytical two-body Kepler + first-order J2 secular propagator; excludes atmospheric drag, solar/lunar perturbations, and SGP4 short-period/deep-space terms."
+
+// WGS-84 / EGM96 geodetic & orbital constants
+pub const MU_KM3_S2: f64 = 398600.4418
+pub const RE_KM: f64 = 6378.137
+pub const J2_COEFF: f64 = 1.08262668e-3
+pub const WGS84_F: f64 = 1.0 / 298.257223563
+pub const WGS84_E2: f64 = 2.0 * WGS84_F - WGS84_F * WGS84_F
+pub const SEC_PER_DAY: f64 = 86400.0
+pub const DEG_TO_RAD: f64 = std.f64.PI / 180.0
+pub const RAD_TO_DEG: f64 = 180.0 / std.f64.PI
+pub const MAX_TRACK_POINTS: u64 = 200u64
+
+@derive(Show, Eq)
+pub enum OrbitError {
+    ParseError { detail: str },
+    ChecksumError { detail: str },
+    InvalidElement { detail: str },
+    ConvergenceError { detail: str },
+}
+
+@derive(Copy, Show)
+pub struct Vec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+@derive(Copy, Show)
+pub struct Geodetic {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub alt_km: f64,
+}
+
+@derive(Copy, Show)
+pub struct ObserverSpec {
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub alt_m: f64,
+    pub mask_deg: f64,
+}
+
+@derive(Copy, Show)
+pub struct Topocentric {
+    pub az_deg: f64,
+    pub el_deg: f64,
+    pub range_km: f64,
+    pub visible: bool,
+}
+
+@derive(Copy, Show)
+pub struct TrackPoint {
+    pub t_min: f64,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub alt_km: f64,
+    pub az_deg: f64,
+    pub el_deg: f64,
+    pub range_km: f64,
+    pub visible: bool,
+}
+
+@derive(Copy, Show)
+pub struct OrbitalRates {
+    pub a_km: f64,
+    pub period_min: f64,
+    pub perigee_alt_km: f64,
+    pub apogee_alt_km: f64,
+    pub raan_dot_deg_day: f64,
+    pub argp_dot_deg_day: f64,
+    pub m_dot_deg_day: f64,
+    pub n_rad_s: f64,
+}
+
+@derive(Show)
+pub struct TleRecord {
+    pub name: str,
+    pub catalog_num: u64,
+    pub epoch_year: i64,
+    pub epoch_day: f64,
+    pub bstar: f64,
+    pub inc_deg: f64,
+    pub raan_deg: f64,
+    pub ecc: f64,
+    pub argp_deg: f64,
+    pub mean_anom_deg: f64,
+    pub n_rev_day: f64,
+    pub rev_num: u64,
+    pub line1_checksum_ok: bool,
+    pub line2_checksum_ok: bool,
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn strip_cr(s: str) -> str {
+    let n = s.len()
+    if n > 0u64 && s.byte(n - 1u64) == 13u8 {
+        s[0u64..n - 1u64].clone()
+    } else {
+        s.clone()
+    }
+}
+
+/// Compute exact NORAD TLE modulo-10 checksum over columns 0..68.
+/// Digits contribute their face value; '-' contributes 1; all other bytes contribute 0.
+pub fn tle_checksum(line: str) -> u8 {
+    let sum: u64 = 0u64
+    let limit = if line.len() < 68u64 { line.len() } else { 68u64 }
+    for i in 0u64..limit {
+        let b = line.byte(i)
+        if is_digit(b) {
+            sum += (b - 48u8).to_u64()
+        } else if b == 45u8 {
+            sum += 1u64
+        }
+    }
+    (sum % 10u64).to_u8()
+}
+
+priv fn verify_line_checksum(line: str, line_no: u8, enforce: bool) -> bool fails { OrbitError } {
+    if line.len() != 69u64 {
+        fail .ParseError { detail: "TLE line $line_no must be exactly 69 characters (got ${line.len()})" }
+    }
+    let last = line.byte(68u64)
+    if !is_digit(last) {
+        if enforce {
+            fail .ChecksumError { detail: "TLE line $line_no checksum character is not a digit" }
+        }
+        return false
+    }
+    let expected = tle_checksum(line)
+    let got = last - 48u8
+    if expected != got {
+        if enforce {
+            fail .ChecksumError { detail: "TLE line $line_no checksum mismatch (expected $expected, got $got)" }
+        }
+        return false
+    }
+    true
+}
+
+priv fn parse_col_f64(line: str, start: u64, end: u64, field_name: str) -> f64 fails { OrbitError } {
+    let tok = line[start..end].trim()
+    let v = std.num.parse_f64(tok) catch {
+        std.Malformed { .. } => fail .ParseError { detail: "invalid numeric $field_name: '$tok'" }
+    }
+    if !std.f64.is_finite(v) {
+        fail .InvalidElement { detail: "non-finite $field_name: '$tok'" }
+    }
+    v
+}
+
+priv fn parse_col_u64(line: str, start: u64, end: u64, field_name: str) -> u64 fails { OrbitError } {
+    let tok = line[start..end].trim()
+    if tok.is_empty() { return 0u64 }
+    std.num.parse_u64(tok) catch {
+        std.Malformed { .. } => fail .ParseError { detail: "invalid integer $field_name: '$tok'" }
+        std.Overflow { .. } => fail .ParseError { detail: "overflow in integer $field_name: '$tok'" }
+    }
+}
+
+priv fn parse_bstar(line: str) -> f64 fails { OrbitError } {
+    // Columns 53..61 (8 chars): [ +-]DDDDD[+-]D with implied decimal 0.DDDDD * 10^(+-D)
+    let sign_b = line.byte(53u64)
+    let sign: f64 = if sign_b == 45u8 {
+        -1.0
+    } else if sign_b == 43u8 || sign_b == 32u8 {
+        1.0
+    } else {
+        fail .ParseError { detail: "invalid BSTAR sign character" }
+    }
+    let mant_u: u64 = 0u64
+    for i in 54u64..59u64 {
+        let b = line.byte(i)
+        if b == 32u8 {
+            mant_u = mant_u * 10u64
+        } else if is_digit(b) {
+            mant_u = mant_u * 10u64 + (b - 48u8).to_u64()
+        } else {
+            fail .ParseError { detail: "invalid BSTAR mantissa digit" }
+        }
+    }
+    let exp_sign_b = line.byte(59u64)
+    let exp_sign: f64 = if exp_sign_b == 45u8 {
+        -1.0
+    } else if exp_sign_b == 43u8 || exp_sign_b == 32u8 {
+        1.0
+    } else {
+        fail .ParseError { detail: "invalid BSTAR exponent sign" }
+    }
+    let exp_d = line.byte(60u64)
+    if !is_digit(exp_d) {
+        fail .ParseError { detail: "invalid BSTAR exponent digit" }
+    }
+    let exp_val = exp_sign * (exp_d - 48u8).to_f64()
+    sign * (mant_u.to_f64() * 1e-5) * std.f64.pow(10.0, exp_val)
+}
+
+priv fn parse_eccentricity(line: str) -> f64 fails { OrbitError } {
+    // Columns 26..33 (7 digits): implied leading "0."
+    let val: u64 = 0u64
+    for i in 26u64..33u64 {
+        let b = line.byte(i)
+        if !is_digit(b) {
+            fail .ParseError { detail: "TLE eccentricity field must contain 7 ASCII digits" }
+        }
+        val = val * 10u64 + (b - 48u8).to_u64()
+    }
+    val.to_f64() * 1e-7
+}
+
+/// Parse a 2-line or 3-line NORAD TLE record with strict 69-column and mod-10 checksum verification.
+pub fn parse_tle(raw: str, verify_checksum: bool) -> TleRecord fails { OrbitError } {
+    let lines_raw = raw.split("\n")
+    let lines: Vec<str> = []
+    for lr in lines_raw {
+        let cleaned = strip_cr(lr)
+        if cleaned.trim().is_empty() { continue }
+        lines.push(cleaned)
+    }
+    if lines.len() < 2u64 || lines.len() > 3u64 {
+        fail .ParseError { detail: "expected 2-line or 3-line TLE record (got ${lines.len()} non-empty lines)" }
+    }
+    let name: str = if lines.len() == 3u64 { lines[0u64].trim().clone() } else { "" }
+    let l1 = if lines.len() == 3u64 { lines[1u64] } else { lines[0u64] }
+    let l2 = if lines.len() == 3u64 { lines[2u64] } else { lines[1u64] }
+
+    if l1.len() != 69u64 {
+        fail .ParseError { detail: "TLE line 1 must be exactly 69 characters (got ${l1.len()})" }
+    }
+    if l2.len() != 69u64 {
+        fail .ParseError { detail: "TLE line 2 must be exactly 69 characters (got ${l2.len()})" }
+    }
+    for i in 0u64..69u64 {
+        if l1.byte(i) >= 128u8 || l2.byte(i) >= 128u8 {
+            fail .ParseError { detail: "TLE lines must contain ASCII characters only" }
+        }
+    }
+    if l1.byte(0u64) != 49u8 || l1.byte(1u64) != 32u8 {
+        fail .ParseError { detail: "TLE line 1 must start with '1 '" }
+    }
+    if l2.byte(0u64) != 50u8 || l2.byte(1u64) != 32u8 {
+        fail .ParseError { detail: "TLE line 2 must start with '2 '" }
+    }
+
+    let c1_ok = verify_line_checksum(l1, 1u8, verify_checksum)?
+    let c2_ok = verify_line_checksum(l2, 2u8, verify_checksum)?
+
+    let cat1 = parse_col_u64(l1, 2u64, 7u64, "catalog number (line 1)")?
+    let cat2 = parse_col_u64(l2, 2u64, 7u64, "catalog number (line 2)")?
+    if cat1 != cat2 {
+        fail .ParseError { detail: "catalog number mismatch between line 1 ($cat1) and line 2 ($cat2)" }
+    }
+    let ey_2 = parse_col_u64(l1, 18u64, 20u64, "epoch year")?
+    if ey_2 > 99u64 {
+        fail .InvalidElement { detail: "invalid two-digit epoch year" }
+    }
+    let epoch_year: i64 = if ey_2 < 57u64 { 2000i64 + ey_2.to_i64() } else { 1900i64 + ey_2.to_i64() }
+    let epoch_day = parse_col_f64(l1, 20u64, 32u64, "epoch day")?
+    if epoch_day < 1.0 || epoch_day >= 367.0 {
+        fail .InvalidElement { detail: "epoch day must be in [1, 367)" }
+    }
+    let bstar = parse_bstar(l1)?
+
+    let inc_deg = parse_col_f64(l2, 8u64, 16u64, "inclination")?
+    let raan_deg = parse_col_f64(l2, 17u64, 25u64, "RAAN")?
+    let ecc = parse_eccentricity(l2)?
+    let argp_deg = parse_col_f64(l2, 34u64, 42u64, "argument of perigee")?
+    let mean_anom_deg = parse_col_f64(l2, 43u64, 51u64, "mean anomaly")?
+    let n_rev_day = parse_col_f64(l2, 52u64, 63u64, "mean motion")?
+    let rev_num = parse_col_u64(l2, 63u64, 68u64, "revolution number")?
+
+    validate_elements(inc_deg, ecc, n_rev_day)?
+
+    TleRecord {
+        name: name,
+        catalog_num: cat1,
+        epoch_year: epoch_year,
+        epoch_day: epoch_day,
+        bstar: bstar,
+        inc_deg: inc_deg,
+        raan_deg: raan_deg,
+        ecc: ecc,
+        argp_deg: argp_deg,
+        mean_anom_deg: mean_anom_deg,
+        n_rev_day: n_rev_day,
+        rev_num: rev_num,
+        line1_checksum_ok: c1_ok,
+        line2_checksum_ok: c2_ok,
+    }
+}
+
+pub fn validate_elements(inc_deg: f64, ecc: f64, n_rev_day: f64) fails { OrbitError } {
+    if !std.f64.is_finite(inc_deg) || inc_deg < 0.0 || inc_deg > 180.0 {
+        fail .InvalidElement { detail: "inclination must be in [0, 180] deg" }
+    }
+    if !std.f64.is_finite(ecc) || ecc < 0.0 || ecc >= 1.0 {
+        fail .InvalidElement { detail: "eccentricity must be in [0, 1) for elliptical orbit" }
+    }
+    if !std.f64.is_finite(n_rev_day) || n_rev_day <= 0.0 {
+        fail .InvalidElement { detail: "mean motion n_rev_day must be finite and > 0" }
+    }
+}
+
+priv fn wrap_rad_pm_pi(x: f64) -> f64 {
+    let r = x - std.f64.TAU * std.f64.round(x / std.f64.TAU)
+    r
+}
+
+priv fn wrap_rad_0_tau(x: f64) -> f64 {
+    if !std.f64.is_finite(x) { return 0.0 }
+    let r = x - std.f64.TAU * std.f64.round(x / std.f64.TAU)
+    while r < 0.0 { r += std.f64.TAU }
+    while r >= std.f64.TAU { r -= std.f64.TAU }
+    r
+}
+
+priv fn wrap_deg_0_360(x: f64) -> f64 {
+    if !std.f64.is_finite(x) { return 0.0 }
+    let r = x - 360.0 * std.f64.round(x / 360.0)
+    while r < 0.0 { r += 360.0 }
+    while r >= 360.0 { r -= 360.0 }
+    r
+}
+
+priv fn wrap_lon_pm180(x: f64) -> f64 {
+    let r = wrap_deg_0_360(x)
+    if r > 180.0 { r - 360.0 } else { r }
+}
+
+/// Solve Kepler's equation `E - e*sin(E) = M` via Newton-Raphson with strict residual verification.
+pub fn solve_kepler(mean_anom_rad: f64, ecc: f64) -> f64 fails { OrbitError } {
+    if !std.f64.is_finite(mean_anom_rad) || !std.f64.is_finite(ecc) {
+        fail .InvalidElement { detail: "mean anomaly and eccentricity must be finite" }
+    }
+    if ecc < 0.0 || ecc >= 1.0 {
+        fail .InvalidElement { detail: "eccentricity must be in [0, 1)" }
+    }
+    let m = wrap_rad_pm_pi(mean_anom_rad)
+    let e_anom: f64 = if ecc < 0.8 {
+        m
+    } else if m < 0.0 {
+        -std.f64.PI
+    } else {
+        std.f64.PI
+    }
+    let converged = for _ in 0u64..80u64 {
+        let s = std.f64.sin(e_anom)
+        let c = std.f64.cos(e_anom)
+        let f = e_anom - ecc * s - m
+        if std.f64.abs(f) < 1e-12 {
+            break true
+        }
+        let fp = 1.0 - ecc * c
+        let fpp = ecc * s
+        if std.f64.abs(fp) < 1e-15 {
+            e_anom = e_anom + (if f > 0.0 { -0.25 } else { 0.25 })
+            continue
+        }
+        // Halley-stabilized Newton step for reliable convergence up to high eccentricity
+        let denom = fp - 0.5 * f * fpp / fp
+        let step = if std.f64.abs(denom) > 1e-15 { f / denom } else { f / fp }
+        step = std.f64.clamp(step, -1.0, 1.0)
+        e_anom = e_anom - step
+    } else {
+        false
+    }
+    let resid = std.f64.abs(e_anom - ecc * std.f64.sin(e_anom) - m)
+    if !converged && resid >= 1e-10 {
+        fail .ConvergenceError { detail: "Kepler solver failed to converge (residual=$resid)" }
+    }
+    wrap_rad_0_tau(e_anom)
+}
+
+/// Compute classical orbital geometry and first-order J2 secular precession rates.
+pub fn compute_j2_rates(inc_deg: f64, ecc: f64, n_rev_day: f64) -> OrbitalRates fails { OrbitError } {
+    validate_elements(inc_deg, ecc, n_rev_day)?
+    let n_rad_s = n_rev_day * std.f64.TAU / SEC_PER_DAY
+    let a_km = std.f64.cbrt(MU_KM3_S2 / (n_rad_s * n_rad_s))
+    let period_min = 1440.0 / n_rev_day
+    let perigee_alt_km = a_km * (1.0 - ecc) - RE_KM
+    let apogee_alt_km = a_km * (1.0 + ecc) - RE_KM
+    let om_e2 = 1.0 - ecc * ecc
+    let p_km = a_km * om_e2
+    if p_km <= 0.0 || !std.f64.is_finite(p_km) {
+        fail .InvalidElement { detail: "degenerate semi-latus rectum" }
+    }
+    let inc_rad = inc_deg * DEG_TO_RAD
+    let ci = std.f64.cos(inc_rad)
+    let ratio = RE_KM / p_km
+    let k = 1.5 * J2_COEFF * ratio * ratio
+    let raan_dot = -k * n_rad_s * ci
+    let argp_dot = 0.5 * k * n_rad_s * (5.0 * ci * ci - 1.0)
+    let m_dot = n_rad_s * (1.0 + 0.5 * k * std.f64.sqrt(om_e2) * (3.0 * ci * ci - 1.0))
+    let factor = RAD_TO_DEG * SEC_PER_DAY
+    OrbitalRates {
+        a_km: a_km,
+        period_min: period_min,
+        perigee_alt_km: perigee_alt_km,
+        apogee_alt_km: apogee_alt_km,
+        raan_dot_deg_day: raan_dot * factor,
+        argp_dot_deg_day: argp_dot * factor,
+        m_dot_deg_day: m_dot * factor,
+        n_rad_s: n_rad_s,
+    }
+}
+
+/// Convert Gregorian `(year, 1, 1)` minus 1 day plus fractional `day_of_year` to Julian Date.
+pub fn epoch_to_jd(year: i64, epoch_day: f64) -> f64 {
+    // Fliegel-Van Flandern JD for Jan 1 of `year` at 00:00 UTC (month = 1, day = 1 -> shift year - 1, month = 13)
+    let y = year - 1i64
+    let a = y / 100i64
+    let b = 2i64 - a + (a / 4i64)
+    let jd_jan1_0 = (365.25 * (y + 4716i64).to_f64()).to_i64().to_f64()
+        + 428.0
+        + 1.0
+        + b.to_f64()
+        - 1524.5
+    jd_jan1_0 + (epoch_day - 1.0)
+}
+
+/// Greenwich Mean Sidereal Time (radians in `[0, 2*pi)`) via IAU-1982 / Meeus formula.
+pub fn gmst_rad_from_jd(jd: f64) -> f64 {
+    let d = jd - 2451545.0
+    let t = d / 36525.0
+    let gmst_deg = 280.46061837 + 360.98564736629 * d + 0.000387933 * t * t - (t * t * t) / 38710000.0
+    wrap_deg_0_360(gmst_deg) * DEG_TO_RAD
+}
+
+/// Compute ECI position (km) and velocity (km/s) from classical orbital elements at mean anomaly `m_rad`.
+pub fn elements_to_eci(
+    a_km: f64,
+    ecc: f64,
+    inc_rad: f64,
+    raan_rad: f64,
+    argp_rad: f64,
+    m_rad: f64,
+) -> (Vec3, Vec3) fails { OrbitError } {
+    let e_anom = solve_kepler(m_rad, ecc)?
+    let sqrt_1pe = std.f64.sqrt(1.0 + ecc)
+    let sqrt_1me = std.f64.sqrt(1.0 - ecc)
+    let nu = 2.0 * std.f64.atan2(sqrt_1pe * std.f64.sin(e_anom * 0.5), sqrt_1me * std.f64.cos(e_anom * 0.5))
+    let r = a_km * (1.0 - ecc * std.f64.cos(e_anom))
+    let p_km = a_km * (1.0 - ecc * ecc)
+    let v_fac = std.f64.sqrt(MU_KM3_S2 / p_km)
+
+    let c_nu = std.f64.cos(nu)
+    let s_nu = std.f64.sin(nu)
+    let px = r * c_nu
+    let py = r * s_nu
+    let pvx = -v_fac * s_nu
+    let pvy = v_fac * (ecc + c_nu)
+
+    let c_o = std.f64.cos(raan_rad)
+    let s_o = std.f64.sin(raan_rad)
+    let c_w = std.f64.cos(argp_rad)
+    let s_w = std.f64.sin(argp_rad)
+    let c_i = std.f64.cos(inc_rad)
+    let s_i = std.f64.sin(inc_rad)
+
+    let r11 = c_o * c_w - s_o * s_w * c_i
+    let r12 = -c_o * s_w - s_o * c_w * c_i
+    let r21 = s_o * c_w + c_o * s_w * c_i
+    let r22 = -s_o * s_w + c_o * c_w * c_i
+    let r31 = s_w * s_i
+    let r32 = c_w * s_i
+
+    let pos = Vec3 {
+        x: r11 * px + r12 * py,
+        y: r21 * px + r22 * py,
+        z: r31 * px + r32 * py,
+    }
+    let vel = Vec3 {
+        x: r11 * pvx + r12 * pvy,
+        y: r21 * pvx + r22 * pvy,
+        z: r31 * pvx + r32 * pvy,
+    }
+    (pos, vel)
+}
+
+pub fn eci_to_ecef(r_eci: Vec3, gmst_rad: f64) -> Vec3 {
+    let cg = std.f64.cos(gmst_rad)
+    let sg = std.f64.sin(gmst_rad)
+    Vec3 {
+        x: cg * r_eci.x + sg * r_eci.y,
+        y: -sg * r_eci.x + cg * r_eci.y,
+        z: r_eci.z,
+    }
+}
+
+/// Iterative WGS-84 ECEF (km) to Geodetic `(lat_deg, lon_deg, alt_km)`.
+pub fn ecef_to_geodetic(r_ecef: Vec3) -> Geodetic {
+    let lon_deg = wrap_lon_pm180(std.f64.atan2(r_ecef.y, r_ecef.x) * RAD_TO_DEG)
+    let p = std.f64.hypot(r_ecef.x, r_ecef.y)
+    if p < 1e-10 {
+        let lat_deg: f64 = if r_ecef.z >= 0.0 { 90.0 } else { -90.0 }
+        let b_km = RE_KM * (1.0 - WGS84_F)
+        return Geodetic { lat_deg: lat_deg, lon_deg: lon_deg, alt_km: std.f64.abs(r_ecef.z) - b_km }
+    }
+    let lat = std.f64.atan2(r_ecef.z, p * (1.0 - WGS84_E2))
+    for _ in 0u64..10u64 {
+        let sl = std.f64.sin(lat)
+        let n_curv = RE_KM / std.f64.sqrt(1.0 - WGS84_E2 * sl * sl)
+        let next_lat = std.f64.atan2(r_ecef.z + WGS84_E2 * n_curv * sl, p)
+        if std.f64.abs(next_lat - lat) < 1e-13 {
+            lat = next_lat
+            break
+        }
+        lat = next_lat
+    }
+    let sl = std.f64.sin(lat)
+    let cl = std.f64.cos(lat)
+    let n_curv = RE_KM / std.f64.sqrt(1.0 - WGS84_E2 * sl * sl)
+    let alt_km = if std.f64.abs(cl) > 1e-6 {
+        p / cl - n_curv
+    } else {
+        std.f64.abs(r_ecef.z) / std.f64.abs(sl) - n_curv * (1.0 - WGS84_E2)
+    }
+    Geodetic { lat_deg: lat * RAD_TO_DEG, lon_deg: lon_deg, alt_km: alt_km }
+}
+
+pub fn geodetic_to_ecef(lat_deg: f64, lon_deg: f64, alt_km: f64) -> Vec3 {
+    let lat = lat_deg * DEG_TO_RAD
+    let lon = lon_deg * DEG_TO_RAD
+    let sl = std.f64.sin(lat)
+    let cl = std.f64.cos(lat)
+    let n_curv = RE_KM / std.f64.sqrt(1.0 - WGS84_E2 * sl * sl)
+    Vec3 {
+        x: (n_curv + alt_km) * cl * std.f64.cos(lon),
+        y: (n_curv + alt_km) * cl * std.f64.sin(lon),
+        z: (n_curv * (1.0 - WGS84_E2) + alt_km) * sl,
+    }
+}
+
+/// Topocentric azimuth, elevation, slant range, and mask visibility from observer to ECEF satellite.
+pub fn compute_topocentric(sat_ecef: Vec3, obs: ObserverSpec) -> Topocentric {
+    let obs_ecef = geodetic_to_ecef(obs.lat_deg, obs.lon_deg, obs.alt_m * 0.001)
+    let dx = sat_ecef.x - obs_ecef.x
+    let dy = sat_ecef.y - obs_ecef.y
+    let dz = sat_ecef.z - obs_ecef.z
+    let range_km = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+
+    let lat = obs.lat_deg * DEG_TO_RAD
+    let lon = obs.lon_deg * DEG_TO_RAD
+    let sl = std.f64.sin(lat)
+    let cl = std.f64.cos(lat)
+    let so = std.f64.sin(lon)
+    let co = std.f64.cos(lon)
+
+    let east = -so * dx + co * dy
+    let north = -sl * co * dx - sl * so * dy + cl * dz
+    let up = cl * co * dx + cl * so * dy + sl * dz
+
+    let az_deg = wrap_deg_0_360(std.f64.atan2(east, north) * RAD_TO_DEG)
+    let el_deg = std.f64.atan2(up, std.f64.hypot(east, north)) * RAD_TO_DEG
+    Topocentric {
+        az_deg: az_deg,
+        el_deg: el_deg,
+        range_km: range_km,
+        visible: el_deg >= obs.mask_deg,
+    }
+}
+
+/// Propagate a `TleRecord` forward from `t0_min` over `duration_min` with step `step_min` (capped <= 200 pts).
+pub fn propagate_track(
+    tle: TleRecord,
+    rates: OrbitalRates,
+    t0_min: f64,
+    duration_min: f64,
+    step_min: f64,
+    obs: ObserverSpec,
+) -> (Vec3, Vec3, Vec<TrackPoint>) fails { OrbitError } {
+    if !std.f64.is_finite(t0_min) || !std.f64.is_finite(duration_min) || !std.f64.is_finite(step_min) {
+        fail .InvalidElement { detail: "propagation time parameters must be finite" }
+    }
+    if duration_min < 0.0 || duration_min > 1440.0 {
+        fail .InvalidElement { detail: "duration_min must be in [0, 1440]" }
+    }
+    if step_min <= 0.0 {
+        fail .InvalidElement { detail: "step_min must be > 0" }
+    }
+    let eff_step = step_min
+    let est_pts = if duration_min == 0.0 { 1u64 } else { (duration_min / eff_step).to_u64() + 1u64 }
+    if est_pts > MAX_TRACK_POINTS {
+        eff_step = duration_min / (MAX_TRACK_POINTS - 1u64).to_f64()
+    }
+    let jd0 = epoch_to_jd(tle.epoch_year, tle.epoch_day)
+    let inc_rad = tle.inc_deg * DEG_TO_RAD
+    let raan_dot_min = (rates.raan_dot_deg_day / 1440.0) * DEG_TO_RAD
+    let argp_dot_min = (rates.argp_dot_deg_day / 1440.0) * DEG_TO_RAD
+    let m_dot_min = (rates.m_dot_deg_day / 1440.0) * DEG_TO_RAD
+
+    let track: Vec<TrackPoint> = []
+    let r0 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let v0 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let count: u64 = 0u64
+    let t_rel: f64 = 0.0
+    while count < MAX_TRACK_POINTS {
+        let dt = t0_min + t_rel
+        let raan_rad = tle.raan_deg * DEG_TO_RAD + raan_dot_min * dt
+        let argp_rad = tle.argp_deg * DEG_TO_RAD + argp_dot_min * dt
+        let m_rad = tle.mean_anom_deg * DEG_TO_RAD + m_dot_min * dt
+        let (r_eci, v_eci) = elements_to_eci(rates.a_km, tle.ecc, inc_rad, raan_rad, argp_rad, m_rad)?
+        if count == 0u64 {
+            r0 = r_eci
+            v0 = v_eci
+        }
+        let gmst = gmst_rad_from_jd(jd0 + dt / 1440.0)
+        let r_ecef = eci_to_ecef(r_eci, gmst)
+        let geo = ecef_to_geodetic(r_ecef)
+        let topo = compute_topocentric(r_ecef, obs)
+        track.push(TrackPoint {
+            t_min: dt,
+            lat_deg: geo.lat_deg,
+            lon_deg: geo.lon_deg,
+            alt_km: geo.alt_km,
+            az_deg: topo.az_deg,
+            el_deg: topo.el_deg,
+            range_km: topo.range_km,
+            visible: topo.visible,
+        })
+        count += 1u64
+        if t_rel >= duration_min - 1e-9 || duration_min == 0.0 {
+            break
+        }
+        t_rel = std.f64.min(t_rel + eff_step, duration_min)
+    }
+    (r0, v0, track)
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn push_f64(mut out: std.bytes.Bytes, x: f64, dec: u8) {
+    if !std.f64.is_finite(x) {
+        out.push_str("null")
+        return
+    }
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, dec)
+    out.push_str(s)
+}
+
+priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+/// Propagate a NORAD TLE (or direct Keplerian elements) with J2 secular precession and emit JSON + SVG.
+pub fn propagate_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let tle_opt = c.opt_str("tle") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let verify_ck = c.bool_or("verify_checksum", true) catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid 'verify_checksum' field"); return }
+    }
+    let t0_min = c.f64_or("t0_min", 0.0) catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid 't0_min' field"); return }
+    }
+    let duration_min = c.f64_or("duration_min", 95.0) catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid 'duration_min' field"); return }
+    }
+    let step_min = c.f64_or("step_min", 5.0) catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid 'step_min' field"); return }
+    }
+
+    let obs_lat_field = c.opt_field("obs_lat_deg") catch { std.json.Bad { .. } => .None }
+    let obs_lon_field = c.opt_field("obs_lon_deg") catch { std.json.Bad { .. } => .None }
+    let has_obs = (obs_lat_field is .Some(_)) && (obs_lon_field is .Some(_))
+    let obs_lat = c.f64_or("obs_lat_deg", 0.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'obs_lat_deg' field"); return } }
+    let obs_lon = c.f64_or("obs_lon_deg", 0.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'obs_lon_deg' field"); return } }
+    let obs_alt_m = c.f64_or("obs_alt_m", 0.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'obs_alt_m' field"); return } }
+    let mask_deg = c.f64_or("mask_deg", 10.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'mask_deg' field"); return } }
+    if !std.f64.is_finite(obs_lat) || obs_lat < -90.0 || obs_lat > 90.0 {
+        write_err(mut out, "obs_lat_deg must be in [-90, 90]")
+        return
+    }
+    if !std.f64.is_finite(obs_lon) || obs_lon < -180.0 || obs_lon > 180.0 {
+        write_err(mut out, "obs_lon_deg must be in [-180, 180]")
+        return
+    }
+    if !std.f64.is_finite(obs_alt_m) || obs_alt_m < -500.0 || obs_alt_m > 20000.0 {
+        write_err(mut out, "obs_alt_m must be finite and in [-500, 20000] m")
+        return
+    }
+    if !std.f64.is_finite(mask_deg) || mask_deg < -10.0 || mask_deg > 90.0 {
+        write_err(mut out, "mask_deg must be in [-10, 90]")
+        return
+    }
+    let obs = ObserverSpec {
+        lat_deg: obs_lat,
+        lon_deg: obs_lon,
+        alt_m: obs_alt_m,
+        mask_deg: mask_deg,
+    }
+
+    let tle = if tle_opt is .Some(tle_str) {
+        parse_tle(tle_str, verify_ck) catch {
+            OrbitError.ParseError { detail } => { write_err(mut out, detail); return }
+            OrbitError.ChecksumError { detail } => { write_err(mut out, detail); return }
+            OrbitError.InvalidElement { detail } => { write_err(mut out, detail); return }
+            OrbitError.ConvergenceError { detail } => { write_err(mut out, detail); return }
+        }
+    } else {
+        // Direct Keplerian element JSON fallback (supports negative/hyperbolic validation tests)
+        let n_field = c.opt_field("n_rev_day") catch { std.json.Bad { .. } => .None }
+        if n_field is .None {
+            write_err(mut out, "missing 'tle' (or 'n_rev_day' orbital element) field")
+            return
+        }
+        let inc_d = c.f64_or("inc_deg", 51.64) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'inc_deg'"); return } }
+        let raan_d = c.f64_or("raan_deg", 0.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'raan_deg'"); return } }
+        let ecc_d = c.f64_or("ecc", 0.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'ecc'"); return } }
+        let argp_d = c.f64_or("argp_deg", 0.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'argp_deg'"); return } }
+        let m_d = c.f64_or("mean_anom_deg", 0.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'mean_anom_deg'"); return } }
+        let n_d = c.f64_or("n_rev_day", 15.5) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'n_rev_day'"); return } }
+        let nm = c.str_or("name", "KEPLER") catch { std.json.Bad { .. } => "KEPLER" }
+        validate_elements(inc_d, ecc_d, n_d) catch {
+            OrbitError.ParseError { detail } => { write_err(mut out, detail); return }
+            OrbitError.ChecksumError { detail } => { write_err(mut out, detail); return }
+            OrbitError.InvalidElement { detail } => { write_err(mut out, detail); return }
+            OrbitError.ConvergenceError { detail } => { write_err(mut out, detail); return }
+        }
+        TleRecord {
+            name: nm,
+            catalog_num: 0u64,
+            epoch_year: 2026i64,
+            epoch_day: 1.5,
+            bstar: 0.0,
+            inc_deg: inc_d,
+            raan_deg: raan_d,
+            ecc: ecc_d,
+            argp_deg: argp_d,
+            mean_anom_deg: m_d,
+            n_rev_day: n_d,
+            rev_num: 0u64,
+            line1_checksum_ok: false,
+            line2_checksum_ok: false,
+        }
+    }
+
+    let rates = compute_j2_rates(tle.inc_deg, tle.ecc, tle.n_rev_day) catch {
+        OrbitError.ParseError { detail } => { write_err(mut out, detail); return }
+        OrbitError.ChecksumError { detail } => { write_err(mut out, detail); return }
+        OrbitError.InvalidElement { detail } => { write_err(mut out, detail); return }
+        OrbitError.ConvergenceError { detail } => { write_err(mut out, detail); return }
+    }
+    let (r0, v0, track) = propagate_track(tle, rates, t0_min, duration_min, step_min, obs) catch {
+        OrbitError.ParseError { detail } => { write_err(mut out, detail); return }
+        OrbitError.ChecksumError { detail } => { write_err(mut out, detail); return }
+        OrbitError.InvalidElement { detail } => { write_err(mut out, detail); return }
+        OrbitError.ConvergenceError { detail } => { write_err(mut out, detail); return }
+    }
+
+    let vis_any = for p in track {
+        if p.visible { break true }
+    } else {
+        false
+    }
+    let svg = render_ground_track_svg(tle.name, track.view_of(), has_obs, obs)
+
+    out.push_str("{\"ok\":true,\"model\":")
+    std.json.push_str(mut out, MODEL_NAME)
+    out.push_str(",\"model_note\":")
+    std.json.push_str(mut out, MODEL_NOTE)
+    out.push_str(",\"name\":")
+    std.json.push_str(mut out, tle.name)
+    out.push_str(",\"catalog_num\":")
+    out.push_u64(tle.catalog_num)
+    out.push_str(",\"epoch_year\":")
+    out.push_i64(tle.epoch_year)
+    out.push_str(",\"epoch_day\":")
+    push_f64(mut out, tle.epoch_day, 8u8)
+    out.push_str(",\"bstar\":")
+    push_f64(mut out, tle.bstar, 9u8)
+    out.push_str(",\"rev_num\":")
+    out.push_u64(tle.rev_num)
+    out.push_str(",\"inc_deg\":")
+    push_f64(mut out, tle.inc_deg, 4u8)
+    out.push_str(",\"raan_deg\":")
+    push_f64(mut out, tle.raan_deg, 4u8)
+    out.push_str(",\"ecc\":")
+    push_f64(mut out, tle.ecc, 7u8)
+    out.push_str(",\"argp_deg\":")
+    push_f64(mut out, tle.argp_deg, 4u8)
+    out.push_str(",\"mean_anom_deg\":")
+    push_f64(mut out, tle.mean_anom_deg, 4u8)
+    out.push_str(",\"n_rev_day\":")
+    push_f64(mut out, tle.n_rev_day, 8u8)
+    out.push_str(",\"a_km\":")
+    push_f64(mut out, rates.a_km, 3u8)
+    out.push_str(",\"period_min\":")
+    push_f64(mut out, rates.period_min, 3u8)
+    out.push_str(",\"perigee_alt_km\":")
+    push_f64(mut out, rates.perigee_alt_km, 3u8)
+    out.push_str(",\"apogee_alt_km\":")
+    push_f64(mut out, rates.apogee_alt_km, 3u8)
+    out.push_str(",\"raan_dot_deg_day\":")
+    push_f64(mut out, rates.raan_dot_deg_day, 5u8)
+    out.push_str(",\"argp_dot_deg_day\":")
+    push_f64(mut out, rates.argp_dot_deg_day, 5u8)
+    out.push_str(",\"m_dot_deg_day\":")
+    push_f64(mut out, rates.m_dot_deg_day, 5u8)
+    out.push_str(",\"r_eci_km\":[")
+    push_f64(mut out, r0.x, 4u8)
+    out.push_str(",")
+    push_f64(mut out, r0.y, 4u8)
+    out.push_str(",")
+    push_f64(mut out, r0.z, 4u8)
+    out.push_str("],\"v_eci_km_s\":[")
+    push_f64(mut out, v0.x, 6u8)
+    out.push_str(",")
+    push_f64(mut out, v0.y, 6u8)
+    out.push_str(",")
+    push_f64(mut out, v0.z, 6u8)
+    out.push_str("],\"visible_above_mask\":")
+    out.push_str(if vis_any { "true" } else { "false" })
+    out.push_str(",\"ground_track\":[")
+    for i in 0u64..track.len() {
+        if i > 0u64 { out.push_str(",") }
+        let p = track[i]
+        out.push_str("{\"t_min\":")
+        push_f64(mut out, p.t_min, 2u8)
+        out.push_str(",\"lat_deg\":")
+        push_f64(mut out, p.lat_deg, 4u8)
+        out.push_str(",\"lon_deg\":")
+        push_f64(mut out, p.lon_deg, 4u8)
+        out.push_str(",\"alt_km\":")
+        push_f64(mut out, p.alt_km, 3u8)
+        if has_obs {
+            out.push_str(",\"az_deg\":")
+            push_f64(mut out, p.az_deg, 2u8)
+            out.push_str(",\"el_deg\":")
+            push_f64(mut out, p.el_deg, 2u8)
+            out.push_str(",\"range_km\":")
+            push_f64(mut out, p.range_km, 2u8)
+            out.push_str(",\"visible\":")
+            out.push_str(if p.visible { "true" } else { "false" })
+        }
+        out.push_str("}")
+    }
+    out.push_str("],\"svg\":")
+    std.json.push_str(mut out, svg)
+    out.push_str("}")
+}
+
+pub fn propagate_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    propagate_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

@@ -169,3 +169,101 @@ test "verify_property_orcid_generated_and_single_digit_mutation" {
         ok && rejected
     }
 }
+
+test "bibtex_parse_diacritics_entry_types_and_pages" {
+    let bib = """
+@article{smith2025,
+  author = {M{\\"u}ller, J{\\'o}se and Marie-Claire Dupont and N{\\~n}ez, Ana},
+  title = {A Study of {\\`a} la Mode and Fran\\c{c}ais Chemistry},
+  journal = "Journal of Open Science",
+  year = 2025,
+  volume = {14},
+  number = {2},
+  pages = {101--125},
+  doi = {10.1000/open.2025}
+}
+
+@inproceedings{lee2026,
+  author = {Lee, Alex and Park, Min},
+  title = {Fast Parsers},
+  booktitle = {Proc. Open Systems},
+  year = {2026},
+  pages = {40--52}
+}
+
+@book{knuth1997,
+  author = {Knuth, Donald E.},
+  title = {Art of Programming},
+  year = {1997},
+  isbn = {978-0-306-40615-7}
+}
+
+@misc{note2026,
+  author = {Team Open},
+  title = {Dataset Note},
+  year = {2026}
+}
+"""
+    let recs = parse_bibtex(bib)
+    assert recs.len() == 4u64
+    let r0 = recs[0u64]
+    assert r0.id == "smith2025"
+    assert r0.rec_type == "article-journal"
+    assert r0.authors.len() == 3u64
+    assert r0.authors[0u64].family == "Müller"
+    assert r0.authors[0u64].given == "Jóse"
+    assert r0.authors[1u64].family == "Dupont"
+    assert r0.authors[1u64].given == "Marie-Claire"
+    assert r0.authors[2u64].family == "Nñez"
+    assert r0.authors[2u64].given == "Ana"
+    assert r0.title.contains("à la Mode")
+    assert r0.title.contains("Français")
+    assert r0.journal == "Journal of Open Science"
+    assert r0.volume == "14"
+    assert r0.issue == "2"
+    assert r0.page == "101-125"
+    assert r0.year == "2025"
+    assert r0.doi == "10.1000/open.2025"
+
+    assert recs[1u64].rec_type == "paper-conference"
+    assert recs[1u64].journal == "Proc. Open Systems"
+    assert recs[1u64].page == "40-52"
+    assert recs[2u64].rec_type == "book"
+    assert recs[3u64].rec_type == "document"
+}
+
+test "bibtex_json_entrypoint_export_and_malformed_inputs" {
+    let input = "{\"style\":\"apa7\",\"format\":\"bibtex\",\"emit_bibtex\":true,\"input\":\"@article{p1, author = {Patel, Maya and Chen, Li}, title = {Spectra Notes}, journal = {Sci J}, year = {2026}, volume = {3}, number = {1}, pages = {12--20}, doi = {10.1000/spec}}\"}"
+    let out = format_json(input)
+    assert out.contains("\"ok\":true")
+    assert out.contains("\"count\":1")
+    assert out.contains("Patel, M., & Chen, L. (2026)")
+    assert out.contains("\"bibtex\":\"@article{p1")
+    assert out.contains("12--20")
+
+    // Unclosed brace, empty, and non-matching @comment must not panic
+    assert parse_bibtex("").len() == 0u64
+    assert parse_bibtex("@comment{ignored}").len() == 0u64
+    assert parse_bibtex("@article{broken, title = {unclosed").len() == 0u64
+
+    // Export BibTeX for conference paper emits booktitle
+    let conf: Vec<CitationRecord> = [CitationRecord {
+        id: "c1",
+        rec_type: "paper-conference",
+        title: "Demo",
+        authors: [Author { family: "Rao", given: "Dev" }],
+        journal: "Conf Proc",
+        volume: "",
+        issue: "",
+        page: "5-11",
+        year: "2026",
+        doi: "",
+        issn: "",
+        isbn: "",
+        orcid: "",
+    }]
+    let exported = export_bibtex(conf.view_of())
+    assert exported.starts_with("@inproceedings{c1")
+    assert exported.contains("booktitle = {Conf Proc}")
+    assert exported.contains("pages = {5--11}")
+}

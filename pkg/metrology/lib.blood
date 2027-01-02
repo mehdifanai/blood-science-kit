@@ -1,0 +1,652 @@
+namespace blood_metrology
+
+pub const VERSION: str = "0.2.0"
+
+@derive(Show, Eq)
+pub enum MetrologyError {
+    InvalidInput { detail: str },
+    NotPsd { detail: str },
+}
+
+@derive(Show)
+pub struct CodataEntry {
+    pub symbol: str,
+    pub name: str,
+    pub value: f64,
+    pub value_json: str,
+    pub unit: str,
+    pub rel_uncertainty: f64,
+    pub rel_unc_json: str,
+    pub exact: bool,
+}
+
+@derive(Show)
+pub struct GumInput {
+    pub name: str,
+    pub c: f64,
+    pub u: f64,
+    pub has_dof: bool,
+    pub dof: f64,
+}
+
+@derive(Show)
+pub struct GumResult {
+    pub value: f64,
+    pub combined_u: f64,
+    pub expanded_u: f64,
+    pub k: f64,
+    pub variance_contrib_pct: Vec<f64>,
+    pub has_nu_eff: bool,
+    pub nu_eff: f64,
+    pub formatted: str,
+}
+
+// ============================================================================
+// CODATA 2022 & 2019 Exact SI Defining Constants
+// ============================================================================
+
+pub fn codata_table() -> Vec<CodataEntry> {
+    [
+        // Exact 2019 SI defining constants
+        CodataEntry { symbol: "c", name: "speed of light in vacuum", value: 299792458.0, value_json: "299792458", unit: "m s^-1", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        CodataEntry { symbol: "h", name: "Planck constant", value: 6.62607015e-34, value_json: "6.62607015e-34", unit: "J s", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        CodataEntry { symbol: "e", name: "elementary charge", value: 1.602176634e-19, value_json: "1.602176634e-19", unit: "C", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        CodataEntry { symbol: "k_B", name: "Boltzmann constant", value: 1.380649e-23, value_json: "1.380649e-23", unit: "J K^-1", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        CodataEntry { symbol: "N_A", name: "Avogadro constant", value: 6.02214076e23, value_json: "6.02214076e23", unit: "mol^-1", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        CodataEntry { symbol: "K_cd", name: "luminous efficacy", value: 683.0, value_json: "683", unit: "lm W^-1", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        CodataEntry { symbol: "dv_Cs", name: "hyperfine transition frequency of Cs-133", value: 9192631770.0, value_json: "9192631770", unit: "Hz", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        // Exact derived & CODATA 2022 recommended constants
+        CodataEntry { symbol: "R", name: "molar gas constant", value: 8.31446261815324, value_json: "8.31446261815324", unit: "J mol^-1 K^-1", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        CodataEntry { symbol: "F", name: "Faraday constant", value: 96485.3321233100184, value_json: "96485.3321233100184", unit: "C mol^-1", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        CodataEntry { symbol: "sigma", name: "Stefan-Boltzmann constant", value: 5.670374419184429453e-8, value_json: "5.670374419184429453e-8", unit: "W m^-2 K^-4", rel_uncertainty: 0.0, rel_unc_json: "0", exact: true },
+        CodataEntry { symbol: "alpha", name: "fine-structure constant", value: 7.2973525643e-3, value_json: "7.2973525643e-3", unit: "1", rel_uncertainty: 1.5e-10, rel_unc_json: "1.5e-10", exact: false },
+        CodataEntry { symbol: "G", name: "Newtonian constant of gravitation", value: 6.67430e-11, value_json: "6.67430e-11", unit: "m^3 kg^-1 s^-2", rel_uncertainty: 2.2e-5, rel_unc_json: "2.2e-5", exact: false },
+        CodataEntry { symbol: "m_e", name: "electron mass", value: 9.1093837139e-31, value_json: "9.1093837139e-31", unit: "kg", rel_uncertainty: 3.1e-10, rel_unc_json: "3.1e-10", exact: false },
+        CodataEntry { symbol: "m_p", name: "proton mass", value: 1.67262192595e-27, value_json: "1.67262192595e-27", unit: "kg", rel_uncertainty: 3.1e-10, rel_unc_json: "3.1e-10", exact: false },
+        CodataEntry { symbol: "u", name: "atomic mass constant", value: 1.66053906892e-27, value_json: "1.66053906892e-27", unit: "kg", rel_uncertainty: 3.1e-10, rel_unc_json: "3.1e-10", exact: false },
+        CodataEntry { symbol: "a_0", name: "Bohr radius", value: 5.29177210544e-11, value_json: "5.29177210544e-11", unit: "m", rel_uncertainty: 1.5e-10, rel_unc_json: "1.5e-10", exact: false },
+        CodataEntry { symbol: "eps_0", name: "vacuum electric permittivity", value: 8.8541878188e-12, value_json: "8.8541878188e-12", unit: "F m^-1", rel_uncertainty: 1.6e-10, rel_unc_json: "1.6e-10", exact: false },
+        CodataEntry { symbol: "mu_0", name: "vacuum magnetic permeability", value: 1.25663706127e-6, value_json: "1.25663706127e-6", unit: "N A^-2", rel_uncertainty: 1.6e-10, rel_unc_json: "1.6e-10", exact: false },
+    ]
+}
+
+pub fn lookup_codata(symbol: str) -> Option<CodataEntry> {
+    let key = symbol.trim()
+    let tbl = codata_table()
+    for e in tbl {
+        if e.symbol == key {
+            return .Some(CodataEntry {
+                symbol: e.symbol.clone(),
+                name: e.name.clone(),
+                value: e.value,
+                value_json: e.value_json.clone(),
+                unit: e.unit.clone(),
+                rel_uncertainty: e.rel_uncertainty,
+                rel_unc_json: e.rel_unc_json.clone(),
+                exact: e.exact,
+            })
+        }
+    }
+    .None
+}
+
+// ============================================================================
+// JCGM 100:2008 GUM Uncertainty Propagation & BIPM Formatting
+// ============================================================================
+
+priv fn is_psd_symmetric(mat: [f64], n: u64) -> bool {
+    let a: Vec<f64> = []
+    for x in mat {
+        a.push(x)
+    }
+    for k in 0u64..n {
+        let piv_idx = k
+        let max_diag = a[k * n + k]
+        for p in (k + 1u64)..n {
+            let d = a[p * n + p]
+            if d > max_diag {
+                max_diag = d
+                piv_idx = p
+            }
+        }
+        if !std.f64.is_finite(max_diag) || max_diag < -1e-9 {
+            return false
+        }
+        if max_diag <= 1e-12 {
+            // Remaining diagonal is <= 0 (and >= -1e-9): matrix is PSD iff remaining submatrix is ~0
+            for p in k..n {
+                for q in k..n {
+                    if std.f64.abs(a[p * n + q]) > 1e-7 {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+        if piv_idx != k {
+            // Swap rows k and piv_idx
+            for j in 0u64..n {
+                let tmp = a[k * n + j]
+                a[k * n + j] = a[piv_idx * n + j]
+                a[piv_idx * n + j] = tmp
+            }
+            // Swap cols k and piv_idx
+            for i in 0u64..n {
+                let tmp = a[i * n + k]
+                a[i * n + k] = a[i * n + piv_idx]
+                a[i * n + piv_idx] = tmp
+            }
+        }
+        let d = a[k * n + k]
+        for i in (k + 1u64)..n {
+            let aik = a[i * n + k]
+            for j in (k + 1u64)..n {
+                a[i * n + j] = a[i * n + j] - (aik * a[k * n + j]) / d
+            }
+            a[i * n + k] = 0.0
+            a[k * n + i] = 0.0
+        }
+    }
+    true
+}
+
+priv fn floor_log10_pos(x: f64) -> i64 {
+    let e: i64 = 0i64
+    let v = x
+    while v >= 10.0 && e < 300i64 {
+        v /= 10.0
+        e += 1i64
+    }
+    while v < 1.0 && e > -300i64 {
+        v *= 10.0
+        e -= 1i64
+    }
+    e
+}
+
+priv fn pow10_i64(exp: i64) -> f64 {
+    let r = 1.0
+    if exp >= 0i64 {
+        for _ in 0i64..exp {
+            r *= 10.0
+        }
+    } else {
+        let neg = -exp
+        for _ in 0i64..neg {
+            r /= 10.0
+        }
+    }
+    r
+}
+
+priv fn fmt_fixed_i64(scaled: i64, dec: i64) -> str {
+    let neg = scaled < 0i64
+    let mag = if neg { -scaled } else { scaled }
+    let digits = "$mag"
+    let out: str = ""
+    if neg { out.push("-") }
+    if dec <= 0i64 {
+        out.push(digits)
+        return out
+    }
+    let du = dec.to_u64()
+    let dlen = digits.len()
+    if dlen <= du {
+        out.push("0.")
+        let zeros = du - dlen
+        for _ in 0u64..zeros {
+            out.push("0")
+        }
+        out.push(digits)
+    } else {
+        let split = dlen - du
+        out.push(digits[0u64..split])
+        out.push(".")
+        out.push(digits[split..dlen])
+    }
+    out
+}
+
+/// Concise BIPM/NIST parenthesized uncertainty notation with 2 significant digits of `u`,
+/// e.g. `format_bipm(10.024, 0.018)` -> `"10.024(18)"`.
+pub fn format_bipm(value: f64, u: f64) -> str {
+    if !std.f64.is_finite(value) {
+        return "NaN"
+    }
+    if !std.f64.is_finite(u) || u <= 0.0 {
+        let s: str = ""
+        std.text.push_f64_trimmed(mut s, value, 6u8)
+        return s
+    }
+    let exp_u = floor_log10_pos(u)
+    let u_int = std.f64.round(u * pow10_i64(1i64 - exp_u)).to_i64()
+    if u_int >= 100i64 {
+        exp_u += 1i64
+        u_int = std.f64.round(u * pow10_i64(1i64 - exp_u)).to_i64()
+    }
+    let dec = 1i64 - exp_u
+    let y_mag_ok = std.f64.abs(value) * pow10_i64(dec) < 1.0e14
+    if dec >= 0i64 && dec <= 10i64 && y_mag_ok {
+        let y_scaled = std.f64.round(value * pow10_i64(dec)).to_i64()
+        let y_s = fmt_fixed_i64(y_scaled, dec)
+        return "$y_s($u_int)"
+    }
+    // Scientific notation fallback for very large/small magnitudes or u >= 100
+    let exp_v = if value != 0.0 { floor_log10_pos(std.f64.abs(value)) } else { exp_u }
+    let rel_dec = exp_v - (exp_u - 1i64)
+    if rel_dec >= 0i64 && rel_dec <= 10i64 {
+        let mant = value / pow10_i64(exp_v)
+        let m_scaled = std.f64.round(mant * pow10_i64(rel_dec)).to_i64()
+        let m_s = fmt_fixed_i64(m_scaled, rel_dec)
+        return "$m_s($u_int)e$exp_v"
+    }
+    let s_v: str = ""
+    let s_u: str = ""
+    std.text.push_f64_trimmed(mut s_v, value, 6u8)
+    std.text.push_f64_trimmed(mut s_u, u, 6u8)
+    "$s_v +/- $s_u"
+}
+
+/// First-order JCGM 100:2008 GUM uncertainty propagation with optional correlation matrix
+/// (validated for bounds, symmetry, unit diagonal, and positive semi-definiteness).
+pub fn gum_propagate(
+    value: f64,
+    inputs: [GumInput],
+    corr_flat: [f64],
+    has_corr: bool,
+    k: f64,
+) -> GumResult fails { MetrologyError } {
+    if !std.f64.is_finite(value) {
+        fail .InvalidInput { detail: "value must be finite" }
+    }
+    if !std.f64.is_finite(k) || k <= 0.0 {
+        fail .InvalidInput { detail: "coverage factor k must be finite and > 0" }
+    }
+    let n = inputs.len()
+    if n == 0u64 {
+        fail .InvalidInput { detail: "inputs must contain at least one component" }
+    }
+    for inp in inputs {
+        if !std.f64.is_finite(inp.c) {
+            fail .InvalidInput { detail: "sensitivity coefficient c must be finite" }
+        }
+        if !std.f64.is_finite(inp.u) || inp.u < 0.0 {
+            fail .InvalidInput { detail: "standard uncertainty u must be finite and >= 0" }
+        }
+        if inp.has_dof && (!std.f64.is_finite(inp.dof) || inp.dof <= 0.0) {
+            fail .InvalidInput { detail: "degrees of freedom dof must be finite and > 0" }
+        }
+    }
+
+    let r_mat: Vec<f64> = Vec.filled(n * n, 0.0)
+    if has_corr {
+        if corr_flat.len() != n * n {
+            fail .InvalidInput { detail: "correlation matrix dimensions must match inputs length" }
+        }
+        for i in 0u64..n {
+            for j in 0u64..n {
+                let rij = corr_flat[i * n + j]
+                if !std.f64.is_finite(rij) || rij < -1.0 || rij > 1.0 {
+                    fail .InvalidInput { detail: "correlation entries r_ij must be finite and in [-1, 1]" }
+                }
+                if i == j && std.f64.abs(rij - 1.0) > 1e-9 {
+                    fail .InvalidInput { detail: "correlation matrix diagonal r_ii must equal 1" }
+                }
+                let rji = corr_flat[j * n + i]
+                if std.f64.abs(rij - rji) > 1e-9 {
+                    fail .InvalidInput { detail: "correlation matrix must be symmetric" }
+                }
+                r_mat[i * n + j] = rij
+            }
+        }
+        if !is_psd_symmetric(r_mat.view_of(), n) {
+            fail .NotPsd { detail: "correlation matrix is not positive semi-definite" }
+        }
+    } else {
+        for i in 0u64..n {
+            r_mat[i * n + i] = 1.0
+        }
+    }
+
+    let var_c = 0.0
+    let row_contrib: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0u64..n {
+        let ui = inputs[i].c * inputs[i].u
+        let wi = 0.0
+        for j in 0u64..n {
+            let uj = inputs[j].c * inputs[j].u
+            wi += ui * uj * r_mat[i * n + j]
+        }
+        row_contrib[i] = wi
+        var_c += wi
+    }
+    if var_c < 0.0 && var_c > -1e-24 {
+        var_c = 0.0
+    }
+    if !std.f64.is_finite(var_c) || var_c < 0.0 {
+        fail .NotPsd { detail: "propagated variance is negative (non-PSD covariance)" }
+    }
+    let combined_u = std.f64.sqrt(var_c)
+    let expanded_u = k * combined_u
+
+    let pcts: Vec<f64> = []
+    for i in 0u64..n {
+        if var_c > 0.0 {
+            pcts.push(100.0 * row_contrib[i] / var_c)
+        } else {
+            pcts.push(0.0)
+        }
+    }
+
+    // Welch-Satterthwaite effective degrees of freedom (JCGM 100:2008 Eq. G.2b)
+    let any_dof = false
+    let ws_denom = 0.0
+    for inp in inputs {
+        if inp.has_dof {
+            any_dof = true
+            let uic = std.f64.abs(inp.c * inp.u)
+            let u2 = uic * uic
+            ws_denom += (u2 * u2) / inp.dof
+        }
+    }
+    let has_nu_eff = false
+    let nu_eff = 0.0
+    if any_dof && ws_denom > 0.0 && var_c > 0.0 {
+        has_nu_eff = true
+        nu_eff = (var_c * var_c) / ws_denom
+    }
+
+    let formatted = format_bipm(value, combined_u)
+    GumResult {
+        value: value,
+        combined_u: combined_u,
+        expanded_u: expanded_u,
+        k: k,
+        variance_contrib_pct: pcts,
+        has_nu_eff: has_nu_eff,
+        nu_eff: nu_eff,
+        formatted: formatted,
+    }
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn push_json_f64(mut out: std.bytes.Bytes, x: f64, decimals: u8) {
+    if !std.f64.is_finite(x) {
+        out.push_str("null")
+        return
+    }
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, decimals)
+    out.push_str(s)
+}
+
+priv fn write_error_json(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+priv fn push_codata_entry_json(mut out: std.bytes.Bytes, e: CodataEntry) {
+    out.push_str("{\"symbol\":")
+    std.json.push_str(mut out, e.symbol)
+    out.push_str(",\"name\":")
+    std.json.push_str(mut out, e.name)
+    out.push_str(",\"value\":")
+    out.push_str(e.value_json)
+    out.push_str(",\"unit\":")
+    std.json.push_str(mut out, e.unit)
+    out.push_str(",\"rel_uncertainty\":")
+    out.push_str(e.rel_unc_json)
+    out.push_str(",\"exact\":")
+    out.push_str(if e.exact { "true" } else { "false" })
+    out.push_str("}")
+}
+
+priv fn opt_f64_field(c: std.json.Cursor, key: str) -> Option<f64> fails { std.json.Bad } {
+    if c.opt_field(key)? is .Some(fc) {
+        .Some(fc.as_f64()?)
+    } else {
+        .None
+    }
+}
+
+/// Evaluate a JSON metrology or thermodynamics request and write UTF-8 JSON into `out`.
+pub fn eval_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let op = c.str_or("op", "") catch {
+        std.json.Bad { .. } => {
+            write_error_json(mut out, "invalid JSON input")
+            return
+        }
+    }
+    try {
+        match op {
+            "codata" => {
+                let sym = c.str_or("symbol", "")?.trim()
+                if sym.len() == 0u64 {
+                    let tbl = codata_table()
+                    out.push_str("{\"ok\":true,\"op\":\"codata\",\"source\":\"CODATA 2022\",\"constants\":[")
+                    for i in 0u64..tbl.len() {
+                        if i > 0u64 { out.push_str(",") }
+                        push_codata_entry_json(mut out, tbl[i])
+                    }
+                    out.push_str("]}")
+                } else {
+                    match lookup_codata(sym) {
+                        .Some(e) => {
+                            out.push_str("{\"ok\":true,\"op\":\"codata\",\"source\":\"CODATA 2022\",\"constant\":")
+                            push_codata_entry_json(mut out, e)
+                            out.push_str("}")
+                        }
+                        .None => {
+                            write_error_json(mut out, "unknown CODATA 2022 symbol: $sym")
+                        }
+                    }
+                }
+            }
+            "gum" => {
+                let y = match opt_f64_field(c, "value")? {
+                    .Some(v) => v
+                    .None => { write_error_json(mut out, "missing required field: value"); return }
+                }
+                let k = c.f64_or("k", 2.0)?
+                let inputs: Vec<GumInput> = []
+                if c.opt_field("inputs")? is .Some(arr) {
+                    let cur = arr
+                    while cur.next_elem()? is .Some(elem) {
+                        let name = elem.str_or("name", "x")?
+                        let ci = match opt_f64_field(elem, "c")? {
+                            .Some(v) => v
+                            .None => { write_error_json(mut out, "missing input field: c"); return }
+                        }
+                        let ui = match opt_f64_field(elem, "u")? {
+                            .Some(v) => v
+                            .None => { write_error_json(mut out, "missing input field: u"); return }
+                        }
+                        let dof_opt = opt_f64_field(elem, "dof")?
+                        let has_dof = false
+                        let dof_v = 0.0
+                        if dof_opt is .Some(dv) {
+                            has_dof = true
+                            dof_v = dv
+                        }
+                        inputs.push(GumInput { name: name, c: ci, u: ui, has_dof: has_dof, dof: dof_v })
+                    }
+                } else {
+                    write_error_json(mut out, "missing required array field: inputs")
+                    return
+                }
+
+                let has_corr = false
+                let corr_flat: Vec<f64> = []
+                if c.opt_field("corr")? is .Some(marr) {
+                    has_corr = true
+                    let n_exp = inputs.len()
+                    let rows: u64 = 0u64
+                    let rc = marr
+                    while rc.next_elem()? is .Some(row_elem) {
+                        let cols: u64 = 0u64
+                        let cc = row_elem
+                        while cc.next_elem()? is .Some(cell) {
+                            corr_flat.push(cell.as_f64()?)
+                            cols += 1u64
+                        }
+                        if cols != n_exp {
+                            write_error_json(mut out, "correlation matrix row length must match inputs length")
+                            return
+                        }
+                        rows += 1u64
+                    }
+                    if rows != n_exp {
+                        write_error_json(mut out, "correlation matrix row count must match inputs length")
+                        return
+                    }
+                }
+
+                let res = gum_propagate(y, inputs.view_of(), corr_flat.view_of(), has_corr, k) catch {
+                    MetrologyError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                    MetrologyError.NotPsd { detail } => { write_error_json(mut out, detail); return }
+                }
+
+                out.push_str("{\"ok\":true,\"op\":\"gum\",\"value\":")
+                push_json_f64(mut out, res.value, 8u8)
+                out.push_str(",\"combined_u\":")
+                push_json_f64(mut out, res.combined_u, 8u8)
+                out.push_str(",\"expanded_u\":")
+                push_json_f64(mut out, res.expanded_u, 8u8)
+                out.push_str(",\"k\":")
+                push_json_f64(mut out, res.k, 4u8)
+                out.push_str(",\"variance_contrib_pct\":[")
+                for i in 0u64..res.variance_contrib_pct.len() {
+                    if i > 0u64 { out.push_str(",") }
+                    push_json_f64(mut out, res.variance_contrib_pct[i], 4u8)
+                }
+                out.push_str("],\"nu_eff\":")
+                if res.has_nu_eff {
+                    push_json_f64(mut out, res.nu_eff, 4u8)
+                } else {
+                    out.push_str("null")
+                }
+                out.push_str(",\"formatted\":")
+                std.json.push_str(mut out, res.formatted)
+                out.push_str("}")
+            }
+            "iapws" => {
+                let tk = match opt_f64_field(c, "temp_k")? {
+                    .Some(v) => v
+                    .None => { write_error_json(mut out, "missing required field: temp_k"); return }
+                }
+                let res = iapws_saturation(tk) catch {
+                    ThermoError.OutOfRange { detail } => { write_error_json(mut out, detail); return }
+                    ThermoError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                }
+                out.push_str("{\"ok\":true,\"op\":\"iapws\",\"temp_k\":")
+                push_json_f64(mut out, res.temp_k, 4u8)
+                out.push_str(",\"p_sat_mpa\":")
+                push_json_f64(mut out, res.p_sat_mpa, 8u8)
+                out.push_str(",\"p_sat_kpa\":")
+                push_json_f64(mut out, res.p_sat_kpa, 6u8)
+                out.push_str(",\"rho_l_kg_m3\":")
+                push_json_f64(mut out, res.rho_l_kg_m3, 4u8)
+                out.push_str(",\"rho_v_kg_m3\":")
+                push_json_f64(mut out, res.rho_v_kg_m3, 6u8)
+                out.push_str(",\"h_fg_kj_kg\":")
+                push_json_f64(mut out, res.h_fg_kj_kg, 4u8)
+                out.push_str("}")
+            }
+            "peng_robinson" => {
+                let tk = match opt_f64_field(c, "temp_k")? {
+                    .Some(v) => v
+                    .None => { write_error_json(mut out, "missing required field: temp_k"); return }
+                }
+                let p_mpa = match opt_f64_field(c, "press_mpa")? {
+                    .Some(v) => v
+                    .None => { write_error_json(mut out, "missing required field: press_mpa"); return }
+                }
+                let tc = match opt_f64_field(c, "tc_k")? {
+                    .Some(v) => v
+                    .None => { write_error_json(mut out, "missing required field: tc_k"); return }
+                }
+                let pc = match opt_f64_field(c, "pc_mpa")? {
+                    .Some(v) => v
+                    .None => { write_error_json(mut out, "missing required field: pc_mpa"); return }
+                }
+                let omega = match opt_f64_field(c, "omega")? {
+                    .Some(v) => v
+                    .None => { write_error_json(mut out, "missing required field: omega"); return }
+                }
+                let res = peng_robinson(tk, p_mpa, tc, pc, omega) catch {
+                    ThermoError.OutOfRange { detail } => { write_error_json(mut out, detail); return }
+                    ThermoError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                }
+                out.push_str("{\"ok\":true,\"op\":\"peng_robinson\",\"z_liquid\":")
+                push_json_f64(mut out, res.z_liquid, 8u8)
+                out.push_str(",\"z_vapor\":")
+                push_json_f64(mut out, res.z_vapor, 8u8)
+                out.push_str(",\"molar_vol_l_mol\":")
+                push_json_f64(mut out, res.molar_vol_l_mol, 8u8)
+                out.push_str(",\"molar_vol_liquid_l_mol\":")
+                push_json_f64(mut out, res.molar_vol_liquid_l_mol, 8u8)
+                out.push_str(",\"molar_vol_vapor_l_mol\":")
+                push_json_f64(mut out, res.molar_vol_vapor_l_mol, 8u8)
+                out.push_str(",\"phi_liquid\":")
+                push_json_f64(mut out, res.phi_liquid, 8u8)
+                out.push_str(",\"phi_vapor\":")
+                push_json_f64(mut out, res.phi_vapor, 8u8)
+                out.push_str(",\"root_count\":")
+                out.push_u64(res.root_count)
+                out.push_str("}")
+            }
+            "psychrometrics" => {
+                let t_db = match opt_f64_field(c, "t_db_c")? {
+                    .Some(v) => v
+                    .None => { write_error_json(mut out, "missing required field: t_db_c"); return }
+                }
+                let rh = match opt_f64_field(c, "rh_pct")? {
+                    .Some(v) => v
+                    .None => { write_error_json(mut out, "missing required field: rh_pct"); return }
+                }
+                let p_kpa = c.f64_or("press_kpa", 101.325)?
+                let res = psychrometrics(t_db, rh, p_kpa) catch {
+                    ThermoError.OutOfRange { detail } => { write_error_json(mut out, detail); return }
+                    ThermoError.InvalidInput { detail } => { write_error_json(mut out, detail); return }
+                }
+                out.push_str("{\"ok\":true,\"op\":\"psychrometrics\",\"t_db_c\":")
+                push_json_f64(mut out, res.t_db_c, 4u8)
+                out.push_str(",\"rh_pct\":")
+                push_json_f64(mut out, res.rh_pct, 4u8)
+                out.push_str(",\"press_kpa\":")
+                push_json_f64(mut out, res.press_kpa, 4u8)
+                out.push_str(",\"p_sat_kpa\":")
+                push_json_f64(mut out, res.p_sat_kpa, 6u8)
+                out.push_str(",\"p_v_kpa\":")
+                push_json_f64(mut out, res.p_v_kpa, 6u8)
+                out.push_str(",\"t_dp_c\":")
+                push_json_f64(mut out, res.t_dp_c, 4u8)
+                out.push_str(",\"t_wb_c\":")
+                push_json_f64(mut out, res.t_wb_c, 4u8)
+                out.push_str(",\"w_g_per_kg\":")
+                push_json_f64(mut out, res.w_g_per_kg, 4u8)
+                out.push_str(",\"h_kj_per_kg\":")
+                push_json_f64(mut out, res.h_kj_per_kg, 4u8)
+                out.push_str("}")
+            }
+            _ => {
+                write_error_json(mut out, "unknown metrology op (expected codata|gum|iapws|peng_robinson|psychrometrics)")
+            }
+        }
+    } catch {
+        std.json.Bad { .. } => write_error_json(mut out, "malformed JSON field")
+    }
+}
+
+pub fn eval_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024u64)
+    eval_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

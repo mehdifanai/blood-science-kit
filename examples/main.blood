@@ -1,9 +1,9 @@
 namespace science_kit_cli
 
 priv fn print_usage() needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("blood-science-kit CLI v0.1.0 (pure caps: [] libraries)")
+    std.sys.Stdio.eprintln("blood-science-kit CLI v0.2.0 (12 pure caps: [] libraries)")
     std.sys.Stdio.eprintln("Usage:")
-    std.sys.Stdio.eprintln("  science_kit_cli <mol|hgvs|cdisc|csl|mavlink|medunits> [FILE|-]")
+    std.sys.Stdio.eprintln("  science_kit_cli <mol|hgvs|cdisc|csl|mavlink|medunits|spectra|cif|phylo|orbit|kinetics|metrology> [FILE|-]")
     std.sys.Stdio.eprintln("Reads JSON input from FILE or stdin and writes JSON output to stdout.")
 }
 
@@ -50,6 +50,12 @@ pub fn main() -> u8 {
             "csl" => blood_csl.format_json_into(raw_bytes.view_of(), mut buf)
             "mavlink" => blood_mavlink.verify_json_into(raw_bytes.view_of(), mut buf)
             "medunits" => blood_medunits.eval_json_into(raw_bytes.view_of(), mut buf)
+            "spectra" => blood_spectra.analyze_json_into(raw_bytes.view_of(), mut buf)
+            "cif" => blood_cif.analyze_json_into(raw_bytes.view_of(), mut buf)
+            "phylo" => blood_phylo.analyze_json_into(raw_bytes.view_of(), mut buf)
+            "orbit" => blood_orbit.propagate_json_into(raw_bytes.view_of(), mut buf)
+            "kinetics" => blood_kinetics.fit_json_into(raw_bytes.view_of(), mut buf)
+            "metrology" => blood_metrology.eval_json_into(raw_bytes.view_of(), mut buf)
             _ => {
                 print_usage()
                 return 2u8

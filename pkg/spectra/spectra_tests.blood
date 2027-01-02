@@ -1,0 +1,213 @@
+namespace blood_spectra
+
+test "parse_jcamp_xydata_and_savgol_peak_picking" {
+    let jcamp = """
+##TITLE=Synthetic UV-Vis Profile
+##DATA TYPE=UV/VIS SPECTRUM
+##XUNITS=nm
+##YUNITS=ABSORBANCE
+##FIRSTX=200.0
+##LASTX=208.0
+##DELTAX=1.0
+##XFACTOR=1.0
+##YFACTOR=1.0
+##NPOINTS=9
+##XYDATA=(X++(Y..Y))
+200.0 0.05 0.12 0.45 0.92 0.48 0.15 0.60 0.25 0.04
+##END=
+"""
+    let spec = parse_jcamp(jcamp)?
+    assert spec.is_continuous
+    assert spec.title == "Synthetic UV-Vis Profile"
+    assert spec.x_units == "nm"
+    assert spec.raw_x.len() == 9u64
+    assert spec.peaks.len() >= 1u64
+    let .Some(bp) = base_peak(spec.peaks.view_of()) else { assert false; return }
+    assert std.f64.abs(bp.mz - 203.0) < 1e-6
+
+    let svg = render_svg(spec)
+    assert svg.contains("<polyline")
+    assert svg.contains("<circle")
+    assert !svg.contains("style=")
+}
+
+test "parse_jcamp_peak_table_pairs" {
+    let jcamp = """
+##TITLE=Synthetic IR Peaks
+##DATA TYPE=INFRARED SPECTRUM
+##XUNITS=1/CM
+##YUNITS=TRANSMITTANCE
+##XFACTOR=1.0
+##YFACTOR=2.0
+##PEAK TABLE=(XY..XY)
+1050.0, 20.0  1650.0, 50.0; 3300.0, 35.0
+##END=
+"""
+    let spec = parse_jcamp(jcamp)?
+    assert !spec.is_continuous
+    assert spec.peaks.len() == 3u64
+    assert std.f64.abs(spec.peaks[1u64].mz - 1650.0) < 1e-6
+    assert std.f64.abs(spec.peaks[1u64].intensity - 100.0) < 1e-6
+}
+
+test "parse_mgf_metadata_tic_and_bpi" {
+    let mgf = """
+BEGIN IONS
+TITLE=Synthetic Peptide MS2
+PEPMASS=500.2500 12345.0
+CHARGE=2+
+RTINSECONDS=124.5
+100.05 200.0
+200.10 1000.0
+482.23944 500.0
+END IONS
+"""
+    let spec = parse_mgf(mgf)?
+    assert spec.title == "Synthetic Peptide MS2"
+    assert std.f64.abs(spec.precursor_mz - 500.25) < 1e-6
+    assert spec.charge == 2i64
+    assert std.f64.abs(spec.rt_seconds - 124.5) < 1e-6
+    assert std.f64.abs(compute_tic(spec.peaks.view_of()) - 1700.0) < 1e-6
+    let .Some(bp) = base_peak(spec.peaks.view_of()) else { assert false; return }
+    assert std.f64.abs(bp.mz - 200.10) < 1e-6
+    let top = top_peaks_bpi(spec.peaks.view_of(), 3u64)
+    assert std.f64.abs(top[0u64].bpi_pct - 100.0) < 1e-6
+    assert std.f64.abs(top[1u64].bpi_pct - 50.0) < 1e-6
+}
+
+test "ppm_error_and_neutral_loss_screening" {
+    let obs = 500.2510
+    let theo = 500.2500
+    assert std.f64.abs(ppm_error(obs, theo) - 1.999) < 0.01
+
+    let prec = 300.0
+    let peaks: Vec<Peak> = [
+        Peak { mz: prec - 18.01056, intensity: 100.0 }, // H2O
+        Peak { mz: prec - 17.02655, intensity: 80.0 },  // NH3
+        Peak { mz: prec - 27.99492, intensity: 60.0 },  // CO
+        Peak { mz: prec - 43.98983, intensity: 70.0 },  // CO2
+        Peak { mz: prec - 42.01056, intensity: 50.0 },  // C2H2O
+        Peak { mz: prec - 79.96633, intensity: 40.0 },  // HPO3
+    ]
+    let hits = detect_neutral_losses(peaks.view_of(), prec, 0.02)
+    assert hits.len() >= 6u64
+    let seen_h2o = false
+    let seen_nh3 = false
+    let seen_co = false
+    let seen_co2 = false
+    let seen_c2h2o = false
+    let seen_hpo3 = false
+    for h in hits {
+        if h.formula == "H2O" { seen_h2o = true }
+        if h.formula == "NH3" { seen_nh3 = true }
+        if h.formula == "CO" { seen_co = true }
+        if h.formula == "CO2" { seen_co2 = true }
+        if h.formula == "C2H2O" { seen_c2h2o = true }
+        if h.formula == "HPO3" { seen_hpo3 = true }
+    }
+    assert seen_h2o && seen_nh3 && seen_co && seen_co2 && seen_c2h2o && seen_hpo3
+}
+
+test "cosine_similarity_identical_partial_and_disjoint" {
+    let a: Vec<Peak> = [Peak { mz: 100.0, intensity: 3.0 }, Peak { mz: 200.0, intensity: 4.0 }]
+    let b: Vec<Peak> = [Peak { mz: 100.005, intensity: 6.0 }, Peak { mz: 200.002, intensity: 8.0 }]
+    let c: Vec<Peak> = [Peak { mz: 300.0, intensity: 5.0 }]
+    let d: Vec<Peak> = [Peak { mz: 100.0, intensity: 3.0 }]
+
+    assert std.f64.abs(cosine_similarity(a.view_of(), a.view_of(), 0.02) - 1.0) < 1e-12
+    assert std.f64.abs(cosine_similarity(a.view_of(), b.view_of(), 0.02) - 1.0) < 1e-12
+    assert std.f64.abs(cosine_similarity(a.view_of(), c.view_of(), 0.02)) < 1e-12
+    // cos(a, d) = 3*3 / (5*3) = 0.6
+    assert std.f64.abs(cosine_similarity(a.view_of(), d.view_of(), 0.02) - 0.6) < 1e-12
+}
+
+test "json_entrypoint_peaks_and_reference_mgf" {
+    let inp = "{\"title\":\"Query\",\"precursor_mz\":200.0,\"theoretical_mz\":200.001,\"peaks\":[{\"mz\":100.0,\"intensity\":50},{\"mz\":181.9894,\"intensity\":100}],\"reference_mgf\":\"BEGIN IONS\\nPEPMASS=200.0\\n100.0 25\\n181.9894 50\\nEND IONS\"}"
+    let out = analyze_json(inp)
+    assert out.contains("\"ok\":true")
+    assert out.contains("\"cosine_similarity\":1")
+    assert out.contains("\"formula\":\"H2O\"")
+    assert out.contains("\"ppm_error\":")
+    assert out.contains("viewBox=\\\"0 0 520 240\\\"")
+    assert !out.contains("style=")
+}
+
+test "negative_invalid_jcamp_mgf_and_json_inputs" {
+    // Missing END IONS
+    let bad_mgf = try { let _ = parse_mgf("BEGIN IONS\n100.0 50.0")?; false } catch {
+        SpectraError.SyntaxError { .. } => true
+        SpectraError.InvalidInput { .. } => false
+    }
+    assert bad_mgf
+
+    // Negative intensity
+    let neg_i = try { let _ = parse_mgf("BEGIN IONS\n100.0 -5.0\nEND IONS")?; false } catch {
+        SpectraError.SyntaxError { .. } => false
+        SpectraError.InvalidInput { .. } => true
+    }
+    assert neg_i
+
+    // Missing JCAMP header
+    let bad_j = try { let _ = parse_jcamp("100 200")?; false } catch {
+        SpectraError.SyntaxError { .. } => true
+        SpectraError.InvalidInput { .. } => false
+    }
+    assert bad_j
+
+    assert analyze_json("{not json").contains("\"ok\":false")
+    assert analyze_json("{\"peaks\":[]}").contains("\"ok\":false")
+    assert analyze_json("{\"peaks\":[{\"mz\":-1,\"intensity\":10}]}").contains("\"ok\":false")
+    assert analyze_json("{\"peaks\":[{\"mz\":100,\"intensity\":10}],\"theoretical_mz\":0}").contains("\"ok\":false")
+    assert analyze_json("{\"peaks\":[{\"mz\":100,\"intensity\":10}],\"tolerance_da\":-0.1}").contains("\"ok\":false")
+}
+
+test "svg_xml_escaping_and_dimensions" {
+    let buf = std.bytes.Bytes.with_capacity(32u64)
+    buf.push_str("A<B>&\"C\"'")
+    buf.push_byte(0x07u8)
+    buf.push_byte(0x7Fu8)
+    let tricky = buf.to_str()?
+    let spec = Spectrum {
+        title: tricky,
+        data_type: "MASS SPECTRUM",
+        x_units: "m/z",
+        y_units: "INTENSITY",
+        is_continuous: false,
+        precursor_mz: 0.0,
+        charge: 0i64,
+        rt_seconds: 0.0,
+        peaks: [Peak { mz: 150.0, intensity: 100.0 }],
+        raw_x: [],
+        raw_y: [],
+    }
+    let svg = render_svg(spec)
+    assert svg.contains("viewBox=\"0 0 520 240\"")
+    assert svg.contains("A&lt;B&gt;&amp;&quot;C&quot;&#39;")
+    assert !svg.contains("style=")
+}
+
+test "verify_property_cosine_self_similarity_and_scale_invariance" {
+    verify.property(.{ seed: 202671u64, trials: 120u64, name: "spectra_cosine_invariants" }) { mut t =>
+        let n = t.pick(8u64) + 1u64
+        let a: Vec<Peak> = []
+        let scaled: Vec<Peak> = []
+        let b: Vec<Peak> = []
+        let k = (t.pick(20u64) + 1u64).to_f64() * 0.37
+        for i in 0u64..n {
+            let mz = 50.0 + i.to_f64() * 12.5 + (t.pick(10u64).to_f64() * 0.1)
+            let inten = (t.pick(100u64) + 1u64).to_f64()
+            a.push(Peak { mz: mz, intensity: inten })
+            scaled.push(Peak { mz: mz, intensity: inten * k })
+            if t.pick(2u64) == 0u64 {
+                b.push(Peak { mz: mz + 0.005, intensity: (t.pick(100u64) + 1u64).to_f64() })
+            }
+        }
+        let self_sim = cosine_similarity(a.view_of(), a.view_of(), 0.02)
+        let sc_sim = cosine_similarity(a.view_of(), scaled.view_of(), 0.02)
+        let sym1 = cosine_similarity(a.view_of(), b.view_of(), 0.02)
+        let sym2 = cosine_similarity(b.view_of(), a.view_of(), 0.02)
+        std.f64.abs(self_sim - 1.0) < 1e-12
+            && std.f64.abs(sc_sim - 1.0) < 1e-12
+            && std.f64.abs(sym1 - sym2) < 1e-12
+    }
+}

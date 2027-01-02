@@ -1,0 +1,1007 @@
+namespace blood_cif
+
+pub const VERSION: str = "0.2.0"
+pub const DEFAULT_LAMBDA_CU_KA1: f64 = 1.540598
+pub const AVOGADRO_ANG3_FACTOR: f64 = 0.602214076 // N_A * 1e-24 cm^3 / A^3
+
+@derive(Show, Eq)
+pub enum CifError {
+    SyntaxError { detail: str },
+    InvalidCell { detail: str },
+    UnsupportedElement { symbol: str },
+}
+
+@derive(Copy, Show)
+pub struct CellValue {
+    pub value: f64,
+    pub su: f64,
+    pub has_su: bool,
+}
+
+@derive(Show)
+pub struct UnitCell {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub alpha_deg: f64,
+    pub beta_deg: f64,
+    pub gamma_deg: f64,
+    pub a_su: f64,
+    pub b_su: f64,
+    pub c_su: f64,
+    pub alpha_su: f64,
+    pub beta_su: f64,
+    pub gamma_su: f64,
+}
+
+@derive(Copy, Show)
+pub struct ReciprocalCell {
+    pub a_star: f64,
+    pub b_star: f64,
+    pub c_star: f64,
+    pub alpha_star_deg: f64,
+    pub beta_star_deg: f64,
+    pub gamma_star_deg: f64,
+    pub volume_star: f64,
+}
+
+@derive(Show)
+pub struct Mat3 {
+    pub m00: f64,
+    pub m01: f64,
+    pub m02: f64,
+    pub m10: f64,
+    pub m11: f64,
+    pub m12: f64,
+    pub m20: f64,
+    pub m21: f64,
+    pub m22: f64,
+}
+
+@derive(Show)
+pub struct AtomSite {
+    pub label: str,
+    pub symbol: str,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub occupancy: f64,
+}
+
+@derive(Show)
+pub struct CifData {
+    pub block_name: str,
+    pub cell: UnitCell,
+    pub space_group_hm: str,
+    pub space_group_it: u64,
+    pub crystal_system: str,
+    pub atoms: Vec<AtomSite>,
+    pub z_formula_units: f64,
+}
+
+@derive(Show)
+pub struct DistanceEntry {
+    pub i: u64,
+    pub j: u64,
+    pub label_i: str,
+    pub label_j: str,
+    pub distance: f64,
+}
+
+@derive(Copy, Show)
+pub struct XrdPeak {
+    pub h: i64,
+    pub k: i64,
+    pub l: i64,
+    pub d_spacing: f64,
+    pub two_theta_deg: f64,
+}
+
+priv fn deg_to_rad(d: f64) -> f64 {
+    d * std.f64.PI / 180.0
+}
+
+priv fn rad_to_deg(r: f64) -> f64 {
+    r * 180.0 / std.f64.PI
+}
+
+priv fn acos_clamped(x: f64) -> f64 {
+    let xc = std.f64.clamp(x, -1.0, 1.0)
+    std.f64.atan2(std.f64.sqrt(std.f64.max(0.0, 1.0 - xc * xc)), xc)
+}
+
+priv fn asin_clamped(x: f64) -> f64 {
+    let xc = std.f64.clamp(x, -1.0, 1.0)
+    std.f64.atan2(xc, std.f64.sqrt(std.f64.max(0.0, 1.0 - xc * xc)))
+}
+
+pub fn atomic_weight(sym: str) -> f64 {
+    match sym {
+        "H" => 1.008
+        "He" => 4.0026
+        "Li" => 6.94
+        "Be" => 9.0122
+        "B" => 10.81
+        "C" => 12.011
+        "N" => 14.007
+        "O" => 15.999
+        "F" => 18.998
+        "Ne" => 20.180
+        "Na" => 22.990
+        "Mg" => 24.305
+        "Al" => 26.982
+        "Si" => 28.085
+        "P" => 30.974
+        "S" => 32.06
+        "Cl" => 35.45
+        "Ar" => 39.948
+        "K" => 39.098
+        "Ca" => 40.078
+        "Sc" => 44.956
+        "Ti" => 47.867
+        "V" => 50.942
+        "Cr" => 51.996
+        "Mn" => 54.938
+        "Fe" => 55.845
+        "Co" => 58.933
+        "Ni" => 58.693
+        "Cu" => 63.546
+        "Zn" => 65.38
+        "Ga" => 69.723
+        "Ge" => 72.630
+        "As" => 74.922
+        "Se" => 78.971
+        "Br" => 79.904
+        "Kr" => 83.798
+        "Rb" => 85.468
+        "Sr" => 87.62
+        "Y" => 88.906
+        "Zr" => 91.224
+        "Nb" => 92.906
+        "Mo" => 95.95
+        "Ag" => 107.868
+        "Cd" => 112.414
+        "In" => 114.818
+        "Sn" => 118.710
+        "Sb" => 121.760
+        "Te" => 127.60
+        "I" => 126.904
+        "Cs" => 132.905
+        "Ba" => 137.327
+        "La" => 138.905
+        "Ce" => 140.116
+        "W" => 183.84
+        "Pt" => 195.084
+        "Au" => 196.967
+        "Hg" => 200.592
+        "Pb" => 207.2
+        "Bi" => 208.980
+        "U" => 238.029
+        _ => 0.0
+    }
+}
+
+/// Map International Tables space group number `1..=230` to crystal system name.
+pub fn crystal_system_from_it(it_num: u64) -> str fails { CifError } {
+    if it_num == 0u64 { return "unknown" }
+    if it_num <= 2u64 { "triclinic" }
+    else if it_num <= 15u64 { "monoclinic" }
+    else if it_num <= 74u64 { "orthorhombic" }
+    else if it_num <= 142u64 { "tetragonal" }
+    else if it_num <= 167u64 { "trigonal" }
+    else if it_num <= 194u64 { "hexagonal" }
+    else if it_num <= 230u64 { "cubic" }
+    else { fail .InvalidCell { detail: "International Tables space group number $it_num out of range 1..=230" } }
+}
+
+/// Parse a numeric CIF token stripping optional parenthesized standard uncertainty (e.g. `5.4309(2)` -> value `5.4309`, su `0.0002`).
+pub fn parse_cell_value(raw: str) -> CellValue fails { CifError } {
+    let s = raw.trim()
+    if s.is_empty() || s == "?" || s == "." {
+        fail .SyntaxError { detail: "missing CIF numeric value" }
+    }
+    let lp_opt: Option<u64> = try { .Some(s.find("(")?) } catch { NotFound {} => .None }
+    if lp_opt is .Some(lp) {
+        let rp_opt: Option<u64> = try { .Some(s.find_from(")", lp + 1u64)?) } catch { NotFound {} => .None }
+        let .Some(rp) = rp_opt else {
+            fail .SyntaxError { detail: "unclosed '(' in CIF standard uncertainty" }
+        }
+        let num_str = s[0u64..lp].trim()
+        let su_str = s[lp + 1u64..rp].trim()
+        let val = std.num.parse_f64(num_str) catch {
+            std.Malformed { .. } => fail .SyntaxError { detail: "invalid CIF numeric value '$num_str'" }
+        }
+        if !std.f64.is_finite(val) {
+            fail .InvalidCell { detail: "non-finite CIF numeric value" }
+        }
+        let su_int = std.num.parse_u64(su_str) catch {
+            std.Malformed { .. } => fail .SyntaxError { detail: "invalid CIF standard uncertainty '$su_str'" }
+            std.Overflow { .. } => fail .SyntaxError { detail: "CIF standard uncertainty overflow" }
+        }
+        // Count decimal places before exponent if present
+        let dec_places: i64 = 0i64
+        let exp_pos_opt: Option<u64> = try { .Some(num_str.find("e")?) } catch { NotFound {} => .None }
+        let exp_u_opt: Option<u64> = try { .Some(num_str.find("E")?) } catch { NotFound {} => .None }
+        let mantissa_end = if exp_pos_opt is .Some(ep) { ep } else if exp_u_opt is .Some(eu) { eu } else { num_str.len() }
+        let mantissa = num_str[0u64..mantissa_end]
+        let dot_opt: Option<u64> = try { .Some(mantissa.find(".")?) } catch { NotFound {} => .None }
+        if dot_opt is .Some(dp) {
+            dec_places = (mantissa.len() - dp - 1u64).to_i64()
+        }
+        let scale = std.f64.pow(10.0, (-dec_places).to_f64())
+        let su = su_int.to_f64() * scale
+        return CellValue { value: val, su: su, has_su: true }
+    }
+    let val = std.num.parse_f64(s) catch {
+        std.Malformed { .. } => fail .SyntaxError { detail: "invalid CIF numeric value '$s'" }
+    }
+    if !std.f64.is_finite(val) {
+        fail .InvalidCell { detail: "non-finite CIF numeric value" }
+    }
+    CellValue { value: val, su: 0.0, has_su: false }
+}
+
+priv fn normalize_element_symbol(raw: str) -> str {
+    let s = raw.trim()
+    let letters: str = ""
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let is_alpha = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        if !is_alpha { break }
+        if letters.len() == 0u64 {
+            let ub = std.text.ascii_upper(b)
+            if ub < 128u8 {
+                std.text.push_byte(mut letters, ub)
+            }
+        } else if letters.len() == 1u64 && b >= 97u8 && b <= 122u8 {
+            std.text.push_byte(mut letters, b)
+            break
+        } else {
+            break
+        }
+    }
+    letters
+}
+
+priv fn is_cif_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn tokenize_cif(raw: str) -> Vec<str> fails { CifError } {
+    let tokens: Vec<str> = []
+    let n = raw.len()
+    let i: u64 = 0u64
+    let at_line_start = true
+    while i < n {
+        let b = raw.byte(i)
+        if is_cif_ws(b) {
+            at_line_start = b == 10u8 || b == 13u8
+            i += 1u64
+            continue
+        }
+        if b == 35u8 { // '#' comment to EOL
+            while i < n && raw.byte(i) != 10u8 && raw.byte(i) != 13u8 {
+                i += 1u64
+            }
+            continue
+        }
+        if b == 59u8 && at_line_start { // ';' multiline text block
+            i += 1u64
+            let st = i
+            let closed = false
+            while i < n {
+                if raw.byte(i) == 59u8 && (i == 0u64 || raw.byte(i - 1u64) == 10u8 || raw.byte(i - 1u64) == 13u8) {
+                    tokens.push(raw[st..i].trim())
+                    i += 1u64
+                    closed = true
+                    break
+                }
+                i += 1u64
+            }
+            if !closed {
+                fail .SyntaxError { detail: "unterminated CIF semicolon text block" }
+            }
+            at_line_start = false
+            continue
+        }
+        if b == 39u8 || b == 34u8 { // '...' or "..."
+            let q = b
+            i += 1u64
+            let st = i
+            let closed = false
+            while i < n {
+                if raw.byte(i) == q && (i + 1u64 >= n || is_cif_ws(raw.byte(i + 1u64))) {
+                    tokens.push(raw[st..i].clone())
+                    i += 1u64
+                    closed = true
+                    break
+                }
+                i += 1u64
+            }
+            if !closed {
+                fail .SyntaxError { detail: "unterminated quoted string in CIF" }
+            }
+            at_line_start = false
+            continue
+        }
+        let st = i
+        while i < n && !is_cif_ws(raw.byte(i)) {
+            i += 1u64
+        }
+        tokens.push(raw[st..i].clone())
+        at_line_start = false
+    }
+    tokens
+}
+
+/// Validate a unit cell: positive lengths, angles in `(0, 180)`, and positive-definite metric tensor.
+pub fn validate_cell(cell: UnitCell) -> f64 fails { CifError } {
+    if !std.f64.is_finite(cell.a) || !std.f64.is_finite(cell.b) || !std.f64.is_finite(cell.c) {
+        fail .InvalidCell { detail: "unit cell lengths must be finite" }
+    }
+    if cell.a <= 0.0 || cell.b <= 0.0 || cell.c <= 0.0 {
+        fail .InvalidCell { detail: "unit cell lengths must be strictly positive" }
+    }
+    if !std.f64.is_finite(cell.alpha_deg) || !std.f64.is_finite(cell.beta_deg) || !std.f64.is_finite(cell.gamma_deg) {
+        fail .InvalidCell { detail: "unit cell angles must be finite" }
+    }
+    if cell.alpha_deg <= 0.0 || cell.alpha_deg >= 180.0
+        || cell.beta_deg <= 0.0 || cell.beta_deg >= 180.0
+        || cell.gamma_deg <= 0.0 || cell.gamma_deg >= 180.0 {
+        fail .InvalidCell { detail: "unit cell angles must lie strictly in (0, 180) degrees" }
+    }
+    let ca = std.f64.cos(deg_to_rad(cell.alpha_deg))
+    let cb = std.f64.cos(deg_to_rad(cell.beta_deg))
+    let cg = std.f64.cos(deg_to_rad(cell.gamma_deg))
+    let disc = 1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg
+    if !std.f64.is_finite(disc) || disc <= 1e-12 {
+        fail .InvalidCell { detail: "non-positive-definite metric tensor" }
+    }
+    cell.a * cell.b * cell.c * std.f64.sqrt(disc)
+}
+
+/// Compute unit cell volume in A^3.
+pub fn cell_volume(cell: UnitCell) -> f64 fails { CifError } {
+    validate_cell(cell)?
+}
+
+/// Compute reciprocal lattice parameters (`a*`, `b*`, `c*`, `alpha*`, `beta*`, `gamma*`, `V*`).
+pub fn reciprocal_cell(cell: UnitCell) -> ReciprocalCell fails { CifError } {
+    let vol = validate_cell(cell)?
+    let ar = deg_to_rad(cell.alpha_deg)
+    let br = deg_to_rad(cell.beta_deg)
+    let gr = deg_to_rad(cell.gamma_deg)
+    let ca = std.f64.cos(ar)
+    let cb = std.f64.cos(br)
+    let cg = std.f64.cos(gr)
+    let sa = std.f64.sin(ar)
+    let sb = std.f64.sin(br)
+    let sg = std.f64.sin(gr)
+
+    let a_star = cell.b * cell.c * sa / vol
+    let b_star = cell.a * cell.c * sb / vol
+    let c_star = cell.a * cell.b * sg / vol
+    let ca_s = (cb * cg - ca) / (sb * sg)
+    let cb_s = (ca * cg - cb) / (sa * sg)
+    let cg_s = (ca * cb - cg) / (sa * sb)
+    let alpha_s_deg = rad_to_deg(acos_clamped(ca_s))
+    let beta_s_deg = rad_to_deg(acos_clamped(cb_s))
+    let gamma_s_deg = rad_to_deg(acos_clamped(cg_s))
+    let v_star = a_star * b_star * c_star * std.f64.sqrt(std.f64.max(
+        0.0,
+        1.0 - ca_s * ca_s - cb_s * cb_s - cg_s * cg_s + 2.0 * ca_s * cb_s * cg_s,
+    ))
+    ReciprocalCell {
+        a_star: a_star,
+        b_star: b_star,
+        c_star: c_star,
+        alpha_star_deg: alpha_s_deg,
+        beta_star_deg: beta_s_deg,
+        gamma_star_deg: gamma_s_deg,
+        volume_star: v_star,
+    }
+}
+
+/// Fractional-to-Cartesian orthogonalization matrix (`a` along `+x`, `b` in `xy`-plane).
+pub fn frac_to_cart_matrix(cell: UnitCell) -> Mat3 fails { CifError } {
+    let vol = validate_cell(cell)?
+    let ca = std.f64.cos(deg_to_rad(cell.alpha_deg))
+    let cb = std.f64.cos(deg_to_rad(cell.beta_deg))
+    let cg = std.f64.cos(deg_to_rad(cell.gamma_deg))
+    let sg = std.f64.sin(deg_to_rad(cell.gamma_deg))
+    Mat3 {
+        m00: cell.a,
+        m01: cell.b * cg,
+        m02: cell.c * cb,
+        m10: 0.0,
+        m11: cell.b * sg,
+        m12: cell.c * (ca - cb * cg) / sg,
+        m20: 0.0,
+        m21: 0.0,
+        m22: vol / (cell.a * cell.b * sg),
+    }
+}
+
+pub fn mat3_det(m: Mat3) -> f64 {
+    m.m00 * (m.m11 * m.m22 - m.m12 * m.m21)
+        - m.m01 * (m.m10 * m.m22 - m.m12 * m.m20)
+        + m.m02 * (m.m10 * m.m21 - m.m11 * m.m20)
+}
+
+priv fn wrap_half(x: f64) -> f64 {
+    let r = x - std.f64.round(x)
+    r
+}
+
+/// Compute minimum-image periodic interatomic distances up to `cutoff_angstrom`.
+pub fn periodic_distances(cell: UnitCell, atoms: [AtomSite], cutoff_angstrom: f64) -> Vec<DistanceEntry> fails { CifError } {
+    let m = frac_to_cart_matrix(cell)?
+    let out: Vec<DistanceEntry> = []
+    if cutoff_angstrom <= 0.0 || !std.f64.is_finite(cutoff_angstrom) {
+        return out
+    }
+    let n = atoms.len()
+    for i in 0u64..n {
+        for j in (i + 1u64)..n {
+            let dfx0 = wrap_half(atoms[j].x - atoms[i].x)
+            let dfy0 = wrap_half(atoms[j].y - atoms[i].y)
+            let dfz0 = wrap_half(atoms[j].z - atoms[i].z)
+            let best_d2 = 1.0e30
+            for sx in -1i64..=1i64 {
+                let fx = dfx0 + sx.to_f64()
+                for sy in -1i64..=1i64 {
+                    let fy = dfy0 + sy.to_f64()
+                    for sz in -1i64..=1i64 {
+                        let fz = dfz0 + sz.to_f64()
+                        let cx = m.m00 * fx + m.m01 * fy + m.m02 * fz
+                        let cy = m.m10 * fx + m.m11 * fy + m.m12 * fz
+                        let cz = m.m20 * fx + m.m21 * fy + m.m22 * fz
+                        let d2 = cx * cx + cy * cy + cz * cz
+                        if d2 < best_d2 {
+                            best_d2 = d2
+                        }
+                    }
+                }
+            }
+            let d = std.f64.sqrt(best_d2)
+            if d > 1e-6 && d <= cutoff_angstrom {
+                out.push(DistanceEntry {
+                    i: i,
+                    j: j,
+                    label_i: atoms[i].label.clone(),
+                    label_j: atoms[j].label.clone(),
+                    distance: d,
+                })
+            }
+        }
+    }
+    out.sort_by { a, b =>
+        if a.distance < b.distance { .Less }
+        else if a.distance > b.distance { .Greater }
+        else if a.i < b.i { .Less }
+        else if a.i > b.i { .Greater }
+        else if a.j < b.j { .Less }
+        else if a.j > b.j { .Greater }
+        else { .Equal }
+    }
+    out
+}
+
+/// Compute Bragg `d_hkl` (A) for Miller index `(h, k, l)` using the exact reciprocal metric tensor.
+pub fn bragg_d_spacing(rc: ReciprocalCell, h: i64, k: i64, l: i64) -> f64 {
+    if h == 0i64 && k == 0i64 && l == 0i64 { return 0.0 }
+    let hf = h.to_f64()
+    let kf = k.to_f64()
+    let lf = l.to_f64()
+    let ca_s = std.f64.cos(deg_to_rad(rc.alpha_star_deg))
+    let cb_s = std.f64.cos(deg_to_rad(rc.beta_star_deg))
+    let cg_s = std.f64.cos(deg_to_rad(rc.gamma_star_deg))
+    let inv_d2 = hf * hf * rc.a_star * rc.a_star
+        + kf * kf * rc.b_star * rc.b_star
+        + lf * lf * rc.c_star * rc.c_star
+        + 2.0 * hf * kf * rc.a_star * rc.b_star * cg_s
+        + 2.0 * hf * lf * rc.a_star * rc.c_star * cb_s
+        + 2.0 * kf * lf * rc.b_star * rc.c_star * ca_s
+    if inv_d2 <= 1e-18 { return 0.0 }
+    1.0 / std.f64.sqrt(inv_d2)
+}
+
+/// Compute unique low-index powder XRD reflections (`h,k,l` in `[-4, 4]`) sorted ascending by `2theta`.
+pub fn xrd_peaks(cell: UnitCell, lambda_angstrom: f64, limit: u64) -> Vec<XrdPeak> fails { CifError } {
+    if !std.f64.is_finite(lambda_angstrom) || lambda_angstrom <= 0.0 {
+        fail .InvalidCell { detail: "X-ray wavelength must be finite and positive" }
+    }
+    let rc = reciprocal_cell(cell)?
+    let peaks: Vec<XrdPeak> = []
+    // Pass 1: non-negative Miller indices for canonical representatives
+    for h in 0i64..=4i64 {
+        for k in 0i64..=4i64 {
+            for l in 0i64..=4i64 {
+                if h == 0i64 && k == 0i64 && l == 0i64 { continue }
+                let d = bragg_d_spacing(rc, h, k, l)
+                if d <= 0.0 { continue }
+                let s = lambda_angstrom / (2.0 * d)
+                if s <= 0.0 || s >= 1.0 { continue }
+                let tth = 2.0 * rad_to_deg(asin_clamped(s))
+                let dup = for p in peaks {
+                    if std.f64.abs(p.d_spacing - d) < 1e-4 { break true }
+                } else {
+                    false
+                }
+                if !dup {
+                    peaks.push(XrdPeak { h: h, k: k, l: l, d_spacing: d, two_theta_deg: tth })
+                }
+            }
+        }
+    }
+    // Pass 2: remaining mixed-sign half-space indices (important for triclinic/monoclinic)
+    for h in 0i64..=4i64 {
+        for k in -4i64..=4i64 {
+            for l in -4i64..=4i64 {
+                if k >= 0i64 && l >= 0i64 { continue }
+                if h == 0i64 && k < 0i64 { continue }
+                if h == 0i64 && k == 0i64 && l <= 0i64 { continue }
+                let d = bragg_d_spacing(rc, h, k, l)
+                if d <= 0.0 { continue }
+                let s = lambda_angstrom / (2.0 * d)
+                if s <= 0.0 || s >= 1.0 { continue }
+                let tth = 2.0 * rad_to_deg(asin_clamped(s))
+                let dup = for p in peaks {
+                    if std.f64.abs(p.d_spacing - d) < 1e-4 { break true }
+                } else {
+                    false
+                }
+                if !dup {
+                    peaks.push(XrdPeak { h: h, k: k, l: l, d_spacing: d, two_theta_deg: tth })
+                }
+            }
+        }
+    }
+    peaks.sort_by { a, b =>
+        if a.two_theta_deg < b.two_theta_deg { .Less }
+        else if a.two_theta_deg > b.two_theta_deg { .Greater }
+        else { .Equal }
+    }
+    let out: Vec<XrdPeak> = []
+    let cap = if peaks.len() < limit { peaks.len() } else { limit }
+    for i in 0u64..cap {
+        out.push(peaks[i])
+    }
+    out
+}
+
+/// Compute unit-cell formula string and theoretical density `rho` (g/cm^3) from atom-site occupancies.
+pub fn cell_formula_and_density(atoms: [AtomSite], vol_ang3: f64) -> (str, f64) {
+    if atoms.is_empty() || vol_ang3 <= 0.0 {
+        return ("", 0.0)
+    }
+    let counts: Map<str, f64> = Map.new()
+    let total_mass = 0.0
+    for a in atoms {
+        let cur = counts.lookup(a.symbol) ?? 0.0
+        counts.insert(a.symbol.clone(), cur + a.occupancy)
+        total_mass += a.occupancy * atomic_weight(a.symbol)
+    }
+    let keys: Vec<str> = []
+    counts.for_each { k, _v => keys.push(k.clone()) }
+    keys.sort()
+    let form: str = ""
+    for k in keys {
+        let cnt = counts.lookup(k) ?? 0.0
+        if cnt <= 0.0 { continue }
+        form.push(k)
+        let rounded = std.f64.round(cnt)
+        if std.f64.abs(cnt - rounded) < 1e-3 {
+            let ri = rounded.to_u64()
+            if ri > 1u64 { form.push("$ri") }
+        } else {
+            let cs: str = ""
+            std.text.push_f64_trimmed(mut cs, cnt, 2u8)
+            form.push(cs)
+        }
+    }
+    let rho = total_mass / (AVOGADRO_ANG3_FACTOR * vol_ang3)
+    (form, rho)
+}
+
+/// Parse an IUCr CIF 1.1 document into validated `CifData`.
+pub fn parse_cif(raw: str) -> CifData fails { CifError } {
+    if raw.trim().is_empty() {
+        fail .SyntaxError { detail: "empty CIF input" }
+    }
+    let toks = tokenize_cif(raw)?
+    let n = toks.len()
+    let i: u64 = 0u64
+    let block_name = ""
+    let has_a = false
+    let has_b = false
+    let has_c = false
+    let has_al = false
+    let has_be = false
+    let has_ga = false
+    let cell = UnitCell {
+        a: 0.0, b: 0.0, c: 0.0,
+        alpha_deg: 90.0, beta_deg: 90.0, gamma_deg: 90.0,
+        a_su: 0.0, b_su: 0.0, c_su: 0.0,
+        alpha_su: 0.0, beta_su: 0.0, gamma_su: 0.0,
+    }
+    let sg_hm = ""
+    let sg_it: u64 = 0u64
+    let z_units = 0.0
+    let atoms: Vec<AtomSite> = []
+
+    while i < n {
+        let tk = toks[i]
+        let tkl = std.text.ascii_lower_str(tk)
+        if tkl.starts_with("data_") {
+            if block_name.is_empty() {
+                block_name = tk[5u64..tk.len()].clone()
+            } else {
+                // Stop at second data block
+                break
+            }
+            i += 1u64
+            continue
+        }
+        if tkl == "loop_" {
+            i += 1u64
+            let headers: Vec<str> = []
+            while i < n && toks[i].starts_with("_") {
+                headers.push(std.text.ascii_lower_str(toks[i]))
+                i += 1u64
+            }
+            if headers.is_empty() {
+                fail .SyntaxError { detail: "empty CIF loop_ header" }
+            }
+            let ncols = headers.len()
+            let col_lbl: i64 = -1i64
+            let col_sym: i64 = -1i64
+            let col_x: i64 = -1i64
+            let col_y: i64 = -1i64
+            let col_z: i64 = -1i64
+            let col_occ: i64 = -1i64
+            for ci in 0u64..ncols {
+                match headers[ci] {
+                    "_atom_site_label" => col_lbl = ci.to_i64()
+                    "_atom_site_type_symbol" => col_sym = ci.to_i64()
+                    "_atom_site_fract_x" => col_x = ci.to_i64()
+                    "_atom_site_fract_y" => col_y = ci.to_i64()
+                    "_atom_site_fract_z" => col_z = ci.to_i64()
+                    "_atom_site_occupancy" => col_occ = ci.to_i64()
+                    _ => {}
+                }
+            }
+            let is_atom_loop = col_x >= 0i64 && col_y >= 0i64 && col_z >= 0i64
+            while i < n {
+                let peek_l = std.text.ascii_lower_str(toks[i])
+                if toks[i].starts_with("_")
+                    || peek_l == "loop_"
+                    || peek_l == "stop_"
+                    || peek_l == "global_"
+                    || peek_l.starts_with("data_") {
+                    break
+                }
+                if i + ncols > n {
+                    fail .SyntaxError { detail: "truncated CIF loop_ row" }
+                }
+                if is_atom_loop {
+                    let lbl = if col_lbl >= 0i64 { toks[i + col_lbl.to_u64()].clone() } else { "A${atoms.len() + 1u64}" }
+                    let raw_sym = if col_sym >= 0i64 && toks[i + col_sym.to_u64()] != "?" && toks[i + col_sym.to_u64()] != "." {
+                        toks[i + col_sym.to_u64()].clone()
+                    } else {
+                        lbl.clone()
+                    }
+                    let sym = normalize_element_symbol(raw_sym)
+                    if sym.is_empty() || atomic_weight(sym) <= 0.0 {
+                        fail .UnsupportedElement { symbol: raw_sym }
+                    }
+                    let fx = parse_cell_value(toks[i + col_x.to_u64()])?.value
+                    let fy = parse_cell_value(toks[i + col_y.to_u64()])?.value
+                    let fz = parse_cell_value(toks[i + col_z.to_u64()])?.value
+                    let occ = 1.0
+                    if col_occ >= 0i64 {
+                        let ot = toks[i + col_occ.to_u64()]
+                        if ot != "?" && ot != "." {
+                            occ = parse_cell_value(ot)?.value
+                            if occ < 0.0 || !std.f64.is_finite(occ) {
+                                fail .InvalidCell { detail: "atom site occupancy must be finite and non-negative" }
+                            }
+                        }
+                    }
+                    atoms.push(AtomSite {
+                        label: lbl,
+                        symbol: sym,
+                        x: fx,
+                        y: fy,
+                        z: fz,
+                        occupancy: occ,
+                    })
+                }
+                i += ncols
+            }
+            continue
+        }
+        if tk.starts_with("_") {
+            if i + 1u64 >= n {
+                fail .SyntaxError { detail: "missing value for CIF tag '$tk'" }
+            }
+            let val_tk = toks[i + 1u64]
+            i += 2u64
+            match tkl {
+                "_cell_length_a" => {
+                    let cv = parse_cell_value(val_tk)?
+                    cell.a = cv.value
+                    cell.a_su = cv.su
+                    has_a = true
+                }
+                "_cell_length_b" => {
+                    let cv = parse_cell_value(val_tk)?
+                    cell.b = cv.value
+                    cell.b_su = cv.su
+                    has_b = true
+                }
+                "_cell_length_c" => {
+                    let cv = parse_cell_value(val_tk)?
+                    cell.c = cv.value
+                    cell.c_su = cv.su
+                    has_c = true
+                }
+                "_cell_angle_alpha" => {
+                    let cv = parse_cell_value(val_tk)?
+                    cell.alpha_deg = cv.value
+                    cell.alpha_su = cv.su
+                    has_al = true
+                }
+                "_cell_angle_beta" => {
+                    let cv = parse_cell_value(val_tk)?
+                    cell.beta_deg = cv.value
+                    cell.beta_su = cv.su
+                    has_be = true
+                }
+                "_cell_angle_gamma" => {
+                    let cv = parse_cell_value(val_tk)?
+                    cell.gamma_deg = cv.value
+                    cell.gamma_su = cv.su
+                    has_ga = true
+                }
+                "_symmetry_space_group_name_h-m" | "_space_group_name_h-m_alt" => {
+                    if val_tk != "?" && val_tk != "." {
+                        sg_hm = val_tk.clone()
+                    }
+                }
+                "_symmetry_int_tables_number" | "_space_group_it_number" => {
+                    if val_tk != "?" && val_tk != "." {
+                        let iv = std.num.parse_u64(val_tk.trim()) catch {
+                            std.Malformed { .. } => fail .InvalidCell { detail: "invalid space group IT number '$val_tk'" }
+                            std.Overflow { .. } => fail .InvalidCell { detail: "space group IT number overflow" }
+                        }
+                        sg_it = iv
+                    }
+                }
+                "_cell_formula_units_z" => {
+                    if val_tk != "?" && val_tk != "." {
+                        let zv = parse_cell_value(val_tk)?.value
+                        if zv > 0.0 { z_units = zv }
+                    }
+                }
+                _ => {}
+            }
+            continue
+        }
+        i += 1u64
+    }
+
+    if !has_a || !has_b || !has_c {
+        fail .InvalidCell { detail: "CIF missing required _cell_length_a/b/c tags" }
+    }
+    let _ = has_al
+    let _ = has_be
+    let _ = has_ga
+    let _ = validate_cell(cell)?
+    let crys = crystal_system_from_it(sg_it)?
+    CifData {
+        block_name: block_name,
+        cell: cell,
+        space_group_hm: sg_hm,
+        space_group_it: sg_it,
+        crystal_system: crys,
+        atoms: atoms,
+        z_formula_units: z_units,
+    }
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn push_f64(mut out: std.bytes.Bytes, x: f64, decimals: u8) {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, decimals)
+    out.push_str(s)
+}
+
+priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+/// Analyze an IUCr CIF 1.1 crystal structure from JSON `{ "cif": "..." }`.
+/// Optional fields: `"cutoff_angstrom"` (default 3.2), `"lambda"` (default 1.540598 Cu Ka1).
+pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let cif_opt = c.opt_str("cif") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let inp_opt = c.opt_str("input") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let raw_cif = if cif_opt is .Some(x) {
+        x
+    } else if inp_opt is .Some(x) {
+        x
+    } else {
+        write_err(mut out, "missing 'cif' field")
+        return
+    }
+    let cutoff = c.f64_or("cutoff_angstrom", 3.2) catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid cutoff_angstrom"); return }
+    }
+    if !std.f64.is_finite(cutoff) || cutoff <= 0.0 {
+        write_err(mut out, "cutoff_angstrom must be finite and positive")
+        return
+    }
+    let lam = c.f64_or("lambda", DEFAULT_LAMBDA_CU_KA1) catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid lambda"); return }
+    }
+    if !std.f64.is_finite(lam) || lam <= 0.0 {
+        write_err(mut out, "lambda must be finite and positive")
+        return
+    }
+
+    let data = parse_cif(raw_cif) catch {
+        CifError.SyntaxError { detail } => { write_err(mut out, detail); return }
+        CifError.InvalidCell { detail } => { write_err(mut out, detail); return }
+        CifError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+    }
+    let vol = cell_volume(data.cell) catch {
+        CifError.SyntaxError { detail } => { write_err(mut out, detail); return }
+        CifError.InvalidCell { detail } => { write_err(mut out, detail); return }
+        CifError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+    }
+    let rc = reciprocal_cell(data.cell) catch {
+        CifError.SyntaxError { detail } => { write_err(mut out, detail); return }
+        CifError.InvalidCell { detail } => { write_err(mut out, detail); return }
+        CifError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+    }
+    let mat = frac_to_cart_matrix(data.cell) catch {
+        CifError.SyntaxError { detail } => { write_err(mut out, detail); return }
+        CifError.InvalidCell { detail } => { write_err(mut out, detail); return }
+        CifError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+    }
+    let dists = periodic_distances(data.cell, data.atoms.view_of(), cutoff) catch {
+        CifError.SyntaxError { detail } => { write_err(mut out, detail); return }
+        CifError.InvalidCell { detail } => { write_err(mut out, detail); return }
+        CifError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+    }
+    let xrd = xrd_peaks(data.cell, lam, 20u64) catch {
+        CifError.SyntaxError { detail } => { write_err(mut out, detail); return }
+        CifError.InvalidCell { detail } => { write_err(mut out, detail); return }
+        CifError.UnsupportedElement { symbol } => { write_err(mut out, "unsupported element: $symbol"); return }
+    }
+    let (formula, rho) = cell_formula_and_density(data.atoms.view_of(), vol)
+    let svg = render_svg(data)
+
+    out.push_str("{\"ok\":true,\"block_name\":")
+    std.json.push_str(mut out, data.block_name)
+    out.push_str(",\"space_group_hm\":")
+    std.json.push_str(mut out, data.space_group_hm)
+    out.push_str(",\"space_group_it\":")
+    out.push_u64(data.space_group_it)
+    out.push_str(",\"crystal_system\":")
+    std.json.push_str(mut out, data.crystal_system)
+    out.push_str(",\"cell\":{\"a\":")
+    push_f64(mut out, data.cell.a, 5u8)
+    out.push_str(",\"b\":")
+    push_f64(mut out, data.cell.b, 5u8)
+    out.push_str(",\"c\":")
+    push_f64(mut out, data.cell.c, 5u8)
+    out.push_str(",\"alpha\":")
+    push_f64(mut out, data.cell.alpha_deg, 4u8)
+    out.push_str(",\"beta\":")
+    push_f64(mut out, data.cell.beta_deg, 4u8)
+    out.push_str(",\"gamma\":")
+    push_f64(mut out, data.cell.gamma_deg, 4u8)
+    out.push_str(",\"a_su\":")
+    push_f64(mut out, data.cell.a_su, 6u8)
+    out.push_str(",\"b_su\":")
+    push_f64(mut out, data.cell.b_su, 6u8)
+    out.push_str(",\"c_su\":")
+    push_f64(mut out, data.cell.c_su, 6u8)
+    out.push_str("},\"volume_ang3\":")
+    push_f64(mut out, vol, 4u8)
+    out.push_str(",\"reciprocal\":{\"a_star\":")
+    push_f64(mut out, rc.a_star, 6u8)
+    out.push_str(",\"b_star\":")
+    push_f64(mut out, rc.b_star, 6u8)
+    out.push_str(",\"c_star\":")
+    push_f64(mut out, rc.c_star, 6u8)
+    out.push_str(",\"alpha_star\":")
+    push_f64(mut out, rc.alpha_star_deg, 4u8)
+    out.push_str(",\"beta_star\":")
+    push_f64(mut out, rc.beta_star_deg, 4u8)
+    out.push_str(",\"gamma_star\":")
+    push_f64(mut out, rc.gamma_star_deg, 4u8)
+    out.push_str(",\"volume_star\":")
+    push_f64(mut out, rc.volume_star, 8u8)
+    out.push_str("},\"frac_to_cart\":[[")
+    push_f64(mut out, mat.m00, 5u8)
+    out.push_str(",")
+    push_f64(mut out, mat.m01, 5u8)
+    out.push_str(",")
+    push_f64(mut out, mat.m02, 5u8)
+    out.push_str("],[")
+    push_f64(mut out, mat.m10, 5u8)
+    out.push_str(",")
+    push_f64(mut out, mat.m11, 5u8)
+    out.push_str(",")
+    push_f64(mut out, mat.m12, 5u8)
+    out.push_str("],[")
+    push_f64(mut out, mat.m20, 5u8)
+    out.push_str(",")
+    push_f64(mut out, mat.m21, 5u8)
+    out.push_str(",")
+    push_f64(mut out, mat.m22, 5u8)
+    out.push_str("]],\"unit_cell_formula\":")
+    std.json.push_str(mut out, formula)
+    out.push_str(",\"density_g_cm3\":")
+    push_f64(mut out, rho, 4u8)
+    out.push_str(",\"atom_count\":")
+    out.push_u64(data.atoms.len())
+    out.push_str(",\"distances\":[")
+    let d_cap = if dists.len() < 64u64 { dists.len() } else { 64u64 }
+    for i in 0u64..d_cap {
+        if i > 0u64 { out.push_str(",") }
+        let d = dists[i]
+        out.push_str("{\"i\":")
+        out.push_u64(d.i)
+        out.push_str(",\"j\":")
+        out.push_u64(d.j)
+        out.push_str(",\"label_i\":")
+        std.json.push_str(mut out, d.label_i)
+        out.push_str(",\"label_j\":")
+        std.json.push_str(mut out, d.label_j)
+        out.push_str(",\"distance\":")
+        push_f64(mut out, d.distance, 4u8)
+        out.push_str("}")
+    }
+    out.push_str("],\"lambda\":")
+    push_f64(mut out, lam, 6u8)
+    out.push_str(",\"xrd_peaks\":[")
+    for i in 0u64..xrd.len() {
+        if i > 0u64 { out.push_str(",") }
+        let pk = xrd[i]
+        out.push_str("{\"h\":")
+        out.push_i64(pk.h)
+        out.push_str(",\"k\":")
+        out.push_i64(pk.k)
+        out.push_str(",\"l\":")
+        out.push_i64(pk.l)
+        out.push_str(",\"d_spacing\":")
+        push_f64(mut out, pk.d_spacing, 5u8)
+        out.push_str(",\"two_theta_deg\":")
+        push_f64(mut out, pk.two_theta_deg, 3u8)
+        out.push_str("}")
+    }
+    out.push_str("],\"svg\":")
+    std.json.push_str(mut out, svg)
+    out.push_str("}")
+}
+
+pub fn analyze_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    analyze_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

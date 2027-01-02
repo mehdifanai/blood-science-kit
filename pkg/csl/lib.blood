@@ -1,6 +1,6 @@
 namespace blood_csl
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 @derive(Show, Eq)
 pub struct Author {
@@ -734,6 +734,10 @@ pub fn format_json_into(input: [u8], mut out: std.bytes.Bytes) {
                 let raw = c.str_or("input", "")?
                 records = parse_ris(raw)
             }
+            "bibtex" | "bib" => {
+                let raw = c.str_or("input", "")?
+                records = parse_bibtex(raw)
+            }
             "xml" | "jats" | "pubmed" => {
                 let raw = c.str_or("input", "")?
                 records = parse_jats_xml(raw)
@@ -757,6 +761,7 @@ pub fn format_json_into(input: [u8], mut out: std.bytes.Bytes) {
     let doi_in = c.opt_str("doi") catch { std.json.Bad { .. } => .None }
     let issn_in = c.opt_str("issn") catch { std.json.Bad { .. } => .None }
     let isbn_in = c.opt_str("isbn") catch { std.json.Bad { .. } => .None }
+    let emit_bib = c.bool_or("emit_bibtex", false) catch { std.json.Bad { .. } => false }
 
     out.push_str("{\"ok\":true,\"style\":")
     std.json.push_str(mut out, style_name)
@@ -800,7 +805,12 @@ pub fn format_json_into(input: [u8], mut out: std.bytes.Bytes) {
         out.push_str("\"isbn\":")
         out.push_str(if validate_isbn10(x) || validate_isbn13(x) { "true" } else { "false" })
     }
-    out.push_str("}}")
+    out.push_str("}")
+    if emit_bib {
+        out.push_str(",\"bibtex\":")
+        std.json.push_str(mut out, export_bibtex(records.view_of()))
+    }
+    out.push_str("}")
 }
 
 pub fn format_json(input: str) -> str {

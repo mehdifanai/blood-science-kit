@@ -1,0 +1,813 @@
+namespace blood_mol
+
+@derive(Show)
+pub struct FormulaInfo {
+    pub raw: str,
+    pub canonical: str,
+    pub counts: Map<str, u64>,
+    pub mol_weight: f64,
+    pub exact_mass: f64,
+    pub rdbe: f64,
+    pub mass_pct: Vec<(str, f64)>,
+}
+
+@derive(Show)
+pub struct ReactionResult {
+    pub balanced: str,
+    pub reactants: Vec<str>,
+    pub products: Vec<str>,
+    pub coefficients: Vec<u64>,
+    pub atom_economy_pct: f64,
+    pub desired_product_index: u64,
+    pub elements: Vec<str>,
+    pub user_coeffs_balanced: Option<bool>,
+    pub has_yields: bool,
+    pub limiting_reagent: str,
+    pub theoretical_yields_g: Vec<f64>,
+    pub excess_remaining_g: Vec<f64>,
+}
+
+priv fn checked_mul_i64(a: i64, b: i64) -> i64 fails { MolError } {
+    if a == 0i64 || b == 0i64 { return 0i64 }
+    let min_i64: i64 = -9000000000000000000i64
+    let max_i64: i64 = 9000000000000000000i64
+    let aa = if a < 0i64 {
+        if a < min_i64 { fail .SyntaxError { detail: "stoichiometry integer overflow" } }
+        -a
+    } else {
+        a
+    }
+    let ab = if b < 0i64 {
+        if b < min_i64 { fail .SyntaxError { detail: "stoichiometry integer overflow" } }
+        -b
+    } else {
+        b
+    }
+    if aa > max_i64 / ab {
+        fail .SyntaxError { detail: "stoichiometry integer overflow" }
+    }
+    a * b
+}
+
+priv fn checked_sub_i64(a: i64, b: i64) -> i64 fails { MolError } {
+    let lim: i64 = 9000000000000000000i64
+    if a > lim || a < -lim || b > lim || b < -lim {
+        fail .SyntaxError { detail: "stoichiometry integer overflow" }
+    }
+    let r = a - b
+    if r > lim || r < -lim {
+        fail .SyntaxError { detail: "stoichiometry integer overflow" }
+    }
+    r
+}
+
+priv fn checked_mul_u64(a: u64, b: u64) -> u64 fails { MolError } {
+    if a == 0u64 || b == 0u64 { return 0u64 }
+    let max_u: u64 = 1000000000000u64
+    if a > max_u / b {
+        fail .SyntaxError { detail: "formula atom count overflow" }
+    }
+    a * b
+}
+
+priv fn abs_i64(x: i64) -> i64 {
+    if x < 0i64 { -x } else { x }
+}
+
+priv fn gcd_u64(a_in: u64, b_in: u64) -> u64 {
+    let a = a_in
+    let b = b_in
+    while b != 0u64 {
+        let t = a % b
+        a = b
+        b = t
+    }
+    a
+}
+
+priv fn lcm_u64(a: u64, b: u64) -> u64 fails { MolError } {
+    if a == 0u64 || b == 0u64 { return 0u64 }
+    let g = gcd_u64(a, b)
+    checked_mul_u64(a / g, b)?
+}
+
+priv fn gcd_i64(a: i64, b: i64) -> i64 {
+    gcd_u64(abs_i64(a).to_u64(), abs_i64(b).to_u64()).to_i64()
+}
+
+priv fn reduce_row_i64(mut row: Vec<i64>) {
+    let g: u64 = 0u64
+    for v in row {
+        let av = abs_i64(v).to_u64()
+        if av > 0u64 {
+            g = if g == 0u64 { av } else { gcd_u64(g, av) }
+        }
+    }
+    if g > 1u64 {
+        let gi = g.to_i64()
+        for i in 0u64..row.len() {
+            row[i] = row[i] / gi
+        }
+    }
+}
+
+priv fn is_ascii_only(s: str) -> bool {
+    for i in 0u64..s.len() {
+        if s.byte(i) >= 128u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn add_count(mut dst: Map<str, u64>, sym: str, delta: u64) fails { MolError } {
+    let cur = dst.lookup(sym) ?? 0u64
+    let lim: u64 = 1000000000u64
+    if delta > lim || cur > lim - delta {
+        fail .SyntaxError { detail: "formula atom count overflow" }
+    }
+    dst.insert(sym.clone(), cur + delta)
+}
+
+priv fn rdbe_from_counts(counts: Map<str, u64>) -> f64 {
+    let total_atoms: u64 = 0u64
+    counts.for_each { _k, v =>
+        total_atoms += v
+    }
+    if total_atoms == 0u64 { return 0.0 }
+    let c_si = (counts.lookup("C") ?? 0u64) + (counts.lookup("Si") ?? 0u64)
+    let h_hal = (counts.lookup("H") ?? 0u64)
+        + (counts.lookup("F") ?? 0u64)
+        + (counts.lookup("Cl") ?? 0u64)
+        + (counts.lookup("Br") ?? 0u64)
+        + (counts.lookup("I") ?? 0u64)
+    let np_as = (counts.lookup("N") ?? 0u64)
+        + (counts.lookup("P") ?? 0u64)
+        + (counts.lookup("As") ?? 0u64)
+    c_si.to_f64() - h_hal.to_f64() * 0.5 + np_as.to_f64() * 0.5 + 1.0
+}
+
+priv fn canonical_formula_from_counts(counts: Map<str, u64>) -> str {
+    let out: str = ""
+    let has_c = counts.contains("C")
+    if has_c {
+        let cc = counts.lookup("C") ?? 0u64
+        out.push("C")
+        if cc > 1u64 { out.push("$cc") }
+        let hc = counts.lookup("H") ?? 0u64
+        if hc > 0u64 {
+            out.push("H")
+            if hc > 1u64 { out.push("$hc") }
+        }
+    }
+    let others: Vec<str> = []
+    counts.for_each { k, _v =>
+        if !has_c || (k != "C" && k != "H") {
+            others.push(k.clone())
+        }
+    }
+    others.sort()
+    for el in others {
+        let cnt = counts.lookup(el) ?? 0u64
+        out.push(el)
+        if cnt > 1u64 { out.push("$cnt") }
+    }
+    out
+}
+
+priv fn mass_pct_from_counts(counts: Map<str, u64>, total_mw: f64) -> Vec<(str, f64)> {
+    let keys: Vec<str> = []
+    counts.for_each { k, _v =>
+        keys.push(k.clone())
+    }
+    keys.sort()
+    let out: Vec<(str, f64)> = []
+    if total_mw <= 0.0 {
+        return out
+    }
+    for el in keys {
+        let cnt = counts.lookup(el) ?? 0u64
+        let pct = (cnt.to_f64() * average_mass(el, 0u16) / total_mw) * 100.0
+        out.push((el.clone(), pct))
+    }
+    out
+}
+
+priv fn parse_formula_segment(seg_raw: str) -> Map<str, u64> fails { MolError } {
+    let seg = seg_raw.trim()
+    if seg.is_empty() {
+        fail .SyntaxError { detail: "empty formula segment" }
+    }
+    let n = seg.len()
+    let i: u64 = 0u64
+    // Optional leading hydrate/stoichiometric multiplier (e.g. `5H2O`)
+    let mult_start = i
+    while i < n && is_digit(seg.byte(i)) { i += 1u64 }
+    let seg_mult: u64 = 1u64
+    if i > mult_start {
+        let parsed = std.num.parse_u64(seg[mult_start..i]) catch {
+            std.Malformed { .. } => fail .SyntaxError { detail: "invalid hydrate multiplier" }
+            std.Overflow { .. } => fail .SyntaxError { detail: "hydrate multiplier overflow" }
+        }
+        if parsed == 0u64 || parsed > 100000u64 {
+            fail .SyntaxError { detail: "hydrate multiplier out of range" }
+        }
+        seg_mult = parsed
+    }
+    while i < n && (seg.byte(i) == 32u8 || seg.byte(i) == 9u8) { i += 1u64 }
+    if i >= n {
+        fail .SyntaxError { detail: "missing chemical formula after multiplier" }
+    }
+
+    let stack: Vec<Map<str, u64>> = [Map.new()]
+    let open_delims: Vec<u8> = []
+    while i < n {
+        let b = seg.byte(i)
+        if b == 32u8 || b == 9u8 {
+            i += 1u64
+        } else if b == 40u8 || b == 91u8 { // '(' or '['
+            stack.push(Map.new())
+            open_delims.push(b)
+            i += 1u64
+        } else if b == 41u8 || b == 93u8 { // ')' or ']'
+            let expected: u8 = if b == 41u8 { 40u8 } else { 91u8 }
+            let opener = open_delims.pop() catch {
+                NotFound {} => fail .SyntaxError { detail: "unmatched closing delimiter in formula" }
+            }
+            if opener != expected {
+                fail .SyntaxError { detail: "mismatched brackets in formula" }
+            }
+            let top = stack.pop() catch {
+                NotFound {} => fail .SyntaxError { detail: "unmatched closing delimiter in formula" }
+            }
+            i += 1u64
+            let d_start = i
+            while i < n && is_digit(seg.byte(i)) { i += 1u64 }
+            let grp_mult: u64 = 1u64
+            if i > d_start {
+                let parsed = std.num.parse_u64(seg[d_start..i]) catch {
+                    std.Malformed { .. } => fail .SyntaxError { detail: "invalid group multiplier" }
+                    std.Overflow { .. } => fail .SyntaxError { detail: "group multiplier overflow" }
+                }
+                if parsed == 0u64 || parsed > 100000u64 {
+                    fail .SyntaxError { detail: "group multiplier out of range" }
+                }
+                grp_mult = parsed
+            }
+            if top.is_empty() {
+                fail .SyntaxError { detail: "empty parenthesized group in formula" }
+            }
+            let parent_idx = stack.len() - 1u64
+            let parent_map = stack[parent_idx].clone()
+            let err_opt: Option<MolError> = .None
+            top.for_each { k, v =>
+                if err_opt is .None {
+                    try {
+                        let scaled = checked_mul_u64(v, grp_mult)?
+                        add_count(mut parent_map, k, scaled)?
+                    } catch {
+                        e => { err_opt = .Some(e) }
+                    }
+                }
+            }
+            if err_opt is .Some(e) {
+                fail e
+            }
+            stack[parent_idx] = parent_map
+        } else if is_upper(b) {
+            let st = i
+            i += 1u64
+            if i < n && is_lower(seg.byte(i)) {
+                i += 1u64
+            }
+            let sym = seg[st..i].clone()
+            if atomic_number(sym) == 0u8 {
+                fail .UnsupportedElement { symbol: sym }
+            }
+            let d_start = i
+            while i < n && is_digit(seg.byte(i)) { i += 1u64 }
+            let cnt: u64 = 1u64
+            if i > d_start {
+                let parsed = std.num.parse_u64(seg[d_start..i]) catch {
+                    std.Malformed { .. } => fail .SyntaxError { detail: "invalid subscript count in formula" }
+                    std.Overflow { .. } => fail .SyntaxError { detail: "subscript count overflow in formula" }
+                }
+                if parsed == 0u64 || parsed > 100000u64 {
+                    fail .SyntaxError { detail: "subscript count out of range in formula" }
+                }
+                cnt = parsed
+            }
+            let top_idx = stack.len() - 1u64
+            let cur_map = stack[top_idx].clone()
+            add_count(mut cur_map, sym, cnt)?
+            stack[top_idx] = cur_map
+        } else {
+            fail .SyntaxError { detail: "unexpected byte $b in formula at index $i" }
+        }
+    }
+    if stack.len() != 1u64 || !open_delims.is_empty() {
+        fail .SyntaxError { detail: "unclosed '(' or '[' in formula" }
+    }
+    let raw_map = stack[0u64].clone()
+    if raw_map.is_empty() {
+        fail .SyntaxError { detail: "empty chemical formula" }
+    }
+    if seg_mult == 1u64 {
+        return raw_map
+    }
+    let scaled_map: Map<str, u64> = Map.new()
+    let err_opt: Option<MolError> = .None
+    raw_map.for_each { k, v =>
+        if err_opt is .None {
+            try {
+                let sv = checked_mul_u64(v, seg_mult)?
+                add_count(mut scaled_map, k, sv)?
+            } catch {
+                e => { err_opt = .Some(e) }
+            }
+        }
+    }
+    if err_opt is .Some(e) {
+        fail e
+    }
+    scaled_map
+}
+
+/// Parse a chemical formula supporting nested parentheses/brackets and hydrates (`Ca(OH)2`, `Fe2(SO4)3`, `CuSO4*5H2O`).
+pub fn parse_formula(raw: str) -> FormulaInfo fails { MolError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail .SyntaxError { detail: "empty chemical formula" }
+    }
+    if !is_ascii_only(s) {
+        fail .SyntaxError { detail: "formula contains non-ASCII characters" }
+    }
+    let total: Map<str, u64> = Map.new()
+    let start: u64 = 0u64
+    let n = s.len()
+    for i in 0u64..=n {
+        let is_sep = i == n || s.byte(i) == 42u8 || s.byte(i) == 46u8 // '*' or '.'
+        if is_sep {
+            let part = s[start..i].trim()
+            if part.is_empty() {
+                fail .SyntaxError { detail: "empty hydrate component in formula" }
+            }
+            let pmap = parse_formula_segment(part)?
+            let err_opt: Option<MolError> = .None
+            pmap.for_each { k, v =>
+                if err_opt is .None {
+                    try {
+                        add_count(mut total, k, v)?
+                    } catch {
+                        e => { err_opt = .Some(e) }
+                    }
+                }
+            }
+            if err_opt is .Some(e) {
+                fail e
+            }
+            start = i + 1u64
+        }
+    }
+    let mw = 0.0
+    let em = 0.0
+    total.for_each { k, v =>
+        mw += v.to_f64() * average_mass(k, 0u16)
+        em += v.to_f64() * monoisotopic_mass(k, 0u16)
+    }
+    let can = canonical_formula_from_counts(total)
+    let r = rdbe_from_counts(total)
+    let pct = mass_pct_from_counts(total, mw)
+    FormulaInfo {
+        raw: s,
+        canonical: can,
+        counts: total,
+        mol_weight: mw,
+        exact_mass: em,
+        rdbe: r,
+        mass_pct: pct,
+    }
+}
+
+priv fn parse_species_term(raw: str) -> (u64, FormulaInfo) fails { MolError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail .SyntaxError { detail: "empty species term in reaction" }
+    }
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n && is_digit(s.byte(i)) { i += 1u64 }
+    let coeff: u64 = 0u64
+    if i > 0u64 {
+        let parsed = std.num.parse_u64(s[0u64..i]) catch {
+            std.Malformed { .. } => fail .SyntaxError { detail: "invalid stoichiometric coefficient" }
+            std.Overflow { .. } => fail .SyntaxError { detail: "stoichiometric coefficient overflow" }
+        }
+        if parsed == 0u64 || parsed > 10000u64 {
+            fail .SyntaxError { detail: "stoichiometric coefficient out of range" }
+        }
+        coeff = parsed
+    }
+    let f_str = s[i..n].trim()
+    if f_str.is_empty() {
+        fail .SyntaxError { detail: "missing chemical formula in reaction term" }
+    }
+    let info = parse_formula(f_str)?
+    (coeff, info)
+}
+
+priv fn find_opt(s: str, needle: str, from: u64) -> Option<u64> {
+    try { .Some(s.find_from(needle, from)?) } catch { NotFound {} => .None }
+}
+
+priv fn split_reaction_sides(raw: str) -> (str, str) fails { MolError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail .SyntaxError { detail: "empty reaction string" }
+    }
+    if !is_ascii_only(s) {
+        fail .SyntaxError { detail: "reaction contains non-ASCII characters" }
+    }
+    let arrow_pos: i64 = -1i64
+    let arrow_len: u64 = 0u64
+    if find_opt(s, "->", 0u64) is .Some(p) {
+        if find_opt(s, "->", p + 2u64) is .Some(_) {
+            fail .SyntaxError { detail: "reaction must contain exactly one arrow" }
+        }
+        arrow_pos = p.to_i64()
+        arrow_len = 2u64
+    } else if find_opt(s, "=>", 0u64) is .Some(p) {
+        if find_opt(s, "=>", p + 2u64) is .Some(_) {
+            fail .SyntaxError { detail: "reaction must contain exactly one arrow" }
+        }
+        arrow_pos = p.to_i64()
+        arrow_len = 2u64
+    } else if find_opt(s, "=", 0u64) is .Some(p) {
+        if find_opt(s, "=", p + 1u64) is .Some(_) {
+            fail .SyntaxError { detail: "reaction must contain exactly one arrow" }
+        }
+        arrow_pos = p.to_i64()
+        arrow_len = 1u64
+    }
+    if arrow_pos < 0i64 {
+        fail .SyntaxError { detail: "missing reaction arrow ('->')" }
+    }
+    let ap = arrow_pos.to_u64()
+    let lhs = s[0u64..ap].trim()
+    let rhs = s[ap + arrow_len..s.len()].trim()
+    if lhs.is_empty() || rhs.is_empty() {
+        fail .SyntaxError { detail: "reaction must have both reactants and products" }
+    }
+    (lhs, rhs)
+}
+
+priv fn parse_side_terms(side: str) -> Vec<(u64, FormulaInfo)> fails { MolError } {
+    let out: Vec<(u64, FormulaInfo)> = []
+    let parts = side.split("+")
+    for p in parts {
+        out.push(parse_species_term(p)?)
+    }
+    if out.is_empty() {
+        fail .SyntaxError { detail: "empty side in chemical reaction" }
+    }
+    out
+}
+
+priv fn collect_reaction_elements(reactants: [FormulaInfo], products: [FormulaInfo]) -> Vec<str> {
+    let seen: Map<str, bool> = Map.new()
+    for sp in reactants {
+        sp.counts.for_each { k, _v =>
+            seen.insert(k.clone(), true)
+        }
+    }
+    for sp in products {
+        sp.counts.for_each { k, _v =>
+            seen.insert(k.clone(), true)
+        }
+    }
+    let els: Vec<str> = []
+    seen.for_each { k, _v =>
+        els.push(k.clone())
+    }
+    els.sort()
+    els
+}
+
+priv fn verify_atom_conservation_lists(
+    reactants: [FormulaInfo],
+    products: [FormulaInfo],
+    coeffs: [u64],
+    elements: [str],
+) -> bool {
+    let nr = reactants.len()
+    if coeffs.len() != nr + products.len() { return false }
+    for el in elements {
+        let lhs: i64 = 0i64
+        let rhs: i64 = 0i64
+        for j in 0u64..nr {
+            let cnt = reactants[j].counts.lookup(el) ?? 0u64
+            let c = coeffs[j]
+            if cnt > 0u64 && c > 0u64 {
+                if cnt > 1000000000u64 / c { return false }
+                lhs += (cnt * c).to_i64()
+            }
+        }
+        for j in 0u64..products.len() {
+            let cnt = products[j].counts.lookup(el) ?? 0u64
+            let c = coeffs[nr + j]
+            if cnt > 0u64 && c > 0u64 {
+                if cnt > 1000000000u64 / c { return false }
+                rhs += (cnt * c).to_i64()
+            }
+        }
+        if lhs != rhs {
+            return false
+        }
+    }
+    true
+}
+
+/// Check atom conservation for a reaction with user-supplied stoichiometric coefficients (omitted defaults to 1).
+pub fn check_atom_conservation(raw: str) -> bool fails { MolError } {
+    let (lhs, rhs) = split_reaction_sides(raw)?
+    let r_terms = parse_side_terms(lhs)?
+    let p_terms = parse_side_terms(rhs)?
+    let reactants: Vec<FormulaInfo> = []
+    let products: Vec<FormulaInfo> = []
+    let coeffs: Vec<u64> = []
+    for t in r_terms {
+        reactants.push(t.1.clone())
+        coeffs.push(if t.0 > 0u64 { t.0 } else { 1u64 })
+    }
+    for t in p_terms {
+        products.push(t.1.clone())
+        coeffs.push(if t.0 > 0u64 { t.0 } else { 1u64 })
+    }
+    let elements = collect_reaction_elements(reactants.view_of(), products.view_of())
+    verify_atom_conservation_lists(reactants.view_of(), products.view_of(), coeffs.view_of(), elements.view_of())
+}
+
+priv fn format_balanced_equation(reactants: [str], products: [str], coeffs: [u64]) -> str {
+    let nr = reactants.len()
+    let out: str = ""
+    for i in 0u64..nr {
+        if i > 0u64 { out.push(" + ") }
+        let c = coeffs[i]
+        if c > 1u64 { out.push("$c ") }
+        out.push(reactants[i])
+    }
+    out.push(" -> ")
+    for i in 0u64..products.len() {
+        if i > 0u64 { out.push(" + ") }
+        let c = coeffs[nr + i]
+        if c > 1u64 { out.push("$c ") }
+        out.push(products[i])
+    }
+    out
+}
+
+/// Balance a chemical reaction using exact integer Gaussian elimination over the stoichiometry matrix.
+/// Optionally verifies user-supplied coefficients and computes limiting reagent / theoretical yields.
+pub fn balance_reaction(
+    raw: str,
+    reactant_grams: [f64],
+    desired_product_index: u64,
+) -> ReactionResult fails { MolError } {
+    let (lhs, rhs) = split_reaction_sides(raw)?
+    let r_terms = parse_side_terms(lhs)?
+    let p_terms = parse_side_terms(rhs)?
+    let nr = r_terms.len()
+    let np = p_terms.len()
+    let m = nr + np
+    if m > 32u64 {
+        fail .SyntaxError { detail: "reaction exceeds 32 species limit" }
+    }
+    let reactants: Vec<FormulaInfo> = []
+    let products: Vec<FormulaInfo> = []
+    let r_names: Vec<str> = []
+    let p_names: Vec<str> = []
+    let user_coeffs: Vec<u64> = []
+    let any_user_coeff = false
+    for t in r_terms {
+        if t.0 > 0u64 { any_user_coeff = true }
+        user_coeffs.push(if t.0 > 0u64 { t.0 } else { 1u64 })
+        r_names.push(t.1.raw.clone())
+        reactants.push(t.1.clone())
+    }
+    for t in p_terms {
+        if t.0 > 0u64 { any_user_coeff = true }
+        user_coeffs.push(if t.0 > 0u64 { t.0 } else { 1u64 })
+        p_names.push(t.1.raw.clone())
+        products.push(t.1.clone())
+    }
+    let elements = collect_reaction_elements(reactants.view_of(), products.view_of())
+    let rows = elements.len()
+    if rows == 0u64 {
+        fail .SyntaxError { detail: "reaction contains no elements" }
+    }
+    // Check user-supplied coefficients if provided
+    let user_bal: Option<bool> = if any_user_coeff {
+        .Some(verify_atom_conservation_lists(
+            reactants.view_of(),
+            products.view_of(),
+            user_coeffs.view_of(),
+            elements.view_of(),
+        ))
+    } else {
+        .None
+    }
+
+    // Build integer stoichiometry matrix A[rows][m]: +count for reactants, -count for products
+    let mat: Vec<Vec<i64>> = []
+    for el in elements {
+        let row: Vec<i64> = []
+        for j in 0u64..nr {
+            row.push((reactants[j].counts.lookup(el) ?? 0u64).to_i64())
+        }
+        for j in 0u64..np {
+            row.push(-((products[j].counts.lookup(el) ?? 0u64).to_i64()))
+        }
+        reduce_row_i64(mut row)
+        mat.push(row)
+    }
+
+    // Exact integer Gaussian elimination to reduced row-echelon form
+    let pivot_cols: Vec<u64> = []
+    let pivot_rows: Vec<u64> = []
+    let cur_row: u64 = 0u64
+    for col in 0u64..m {
+        if cur_row >= rows { break }
+        let found: i64 = -1i64
+        for r in cur_row..rows {
+            if mat[r][col] != 0i64 {
+                found = r.to_i64()
+                break
+            }
+        }
+        if found < 0i64 { continue }
+        let fr = found.to_u64()
+        if fr != cur_row {
+            let tmp = mat[cur_row].clone()
+            let fr_row = mat[fr].clone()
+            mat[cur_row] = fr_row
+            mat[fr] = tmp
+        }
+        if mat[cur_row][col] < 0i64 {
+            let row_cur = mat[cur_row].clone()
+            for c in 0u64..m {
+                row_cur[c] = -row_cur[c]
+            }
+            mat[cur_row] = row_cur
+        }
+        let piv = mat[cur_row][col]
+        for r in 0u64..rows {
+            if r == cur_row { continue }
+            let factor = mat[r][col]
+            if factor == 0i64 { continue }
+            let g = gcd_i64(piv, factor)
+            let sp = piv / g
+            let sf = factor / g
+            let target = mat[r].clone()
+            let src = mat[cur_row].clone()
+            for c in 0u64..m {
+                let lhs_v = checked_mul_i64(target[c], sp)?
+                let rhs_v = checked_mul_i64(src[c], sf)?
+                target[c] = checked_sub_i64(lhs_v, rhs_v)?
+            }
+            reduce_row_i64(mut target)
+            mat[r] = target
+        }
+        pivot_cols.push(col)
+        pivot_rows.push(cur_row)
+        cur_row += 1u64
+    }
+
+    let rank = pivot_cols.len()
+    if m <= rank || m - rank != 1u64 {
+        fail .SyntaxError { detail: "reaction is unbalanceable or underdetermined (nullity != 1)" }
+    }
+    // Locate the unique free column
+    let is_piv = Vec.filled(m, false)
+    for pc in pivot_cols { is_piv[pc] = true }
+    let free_col: u64 = 0u64
+    for c in 0u64..m {
+        if !is_piv[c] { free_col = c; break }
+    }
+
+    // In reduced integer row-echelon form: mat[pr][pc] * x[pc] + mat[pr][free] * x[free] == 0
+    // Choose x[free] = lcm of all pivot diagonal entries mat[pr][pc] > 0
+    let free_val: u64 = 1u64
+    for k in 0u64..rank {
+        let pv = mat[pivot_rows[k]][pivot_cols[k]]
+        if pv <= 0i64 {
+            fail .SyntaxError { detail: "invalid pivot sign during stoichiometry solve" }
+        }
+        free_val = lcm_u64(free_val, pv.to_u64())?
+    }
+    let sol: Vec<i64> = Vec.filled(m, 0i64)
+    sol[free_col] = free_val.to_i64()
+    for k in 0u64..rank {
+        let pr = pivot_rows[k]
+        let pc = pivot_cols[k]
+        let pv = mat[pr][pc]
+        let fc = mat[pr][free_col]
+        // x[pc] = -fc * (free_val / pv)
+        let scaled = free_val.to_i64() / pv
+        let num = checked_mul_i64(-fc, scaled)?
+        sol[pc] = num
+    }
+    // Require strictly positive coefficients across all reactants and products
+    let coeffs: Vec<u64> = []
+    let overall_gcd: u64 = 0u64
+    for v in sol {
+        if v <= 0i64 {
+            fail .SyntaxError { detail: "reaction has no strictly positive integer balancing solution" }
+        }
+        let vu = v.to_u64()
+        overall_gcd = if overall_gcd == 0u64 { vu } else { gcd_u64(overall_gcd, vu) }
+        coeffs.push(vu)
+    }
+    if overall_gcd > 1u64 {
+        for i in 0u64..coeffs.len() {
+            coeffs[i] = coeffs[i] / overall_gcd
+        }
+    }
+    if !verify_atom_conservation_lists(
+        reactants.view_of(),
+        products.view_of(),
+        coeffs.view_of(),
+        elements.view_of(),
+    ) {
+        fail .SyntaxError { detail: "solved coefficients failed atom-conservation check" }
+    }
+
+    let dp_idx = if desired_product_index < np { desired_product_index } else { 0u64 }
+    let reactant_total_mass = 0.0
+    for i in 0u64..nr {
+        reactant_total_mass += coeffs[i].to_f64() * reactants[i].mol_weight
+    }
+    let desired_mass = coeffs[nr + dp_idx].to_f64() * products[dp_idx].mol_weight
+    let ae = if reactant_total_mass > 0.0 {
+        (desired_mass / reactant_total_mass) * 100.0
+    } else {
+        0.0
+    }
+
+    // Optional limiting reagent and theoretical yields
+    let has_yields = false
+    let lim_name = ""
+    let yields: Vec<f64> = []
+    let excess: Vec<f64> = []
+    if reactant_grams.len() > 0u64 {
+        if reactant_grams.len() != nr {
+            fail .SyntaxError { detail: "reactant_grams length must match number of reactants ($nr)" }
+        }
+        let min_xi = 0.0
+        let lim_idx: u64 = 0u64
+        let any_pos = false
+        for i in 0u64..nr {
+            let g = reactant_grams[i]
+            if !std.f64.is_finite(g) || g < 0.0 {
+                fail .SyntaxError { detail: "reactant_grams entries must be finite and non-negative" }
+            }
+            if g > 0.0 { any_pos = true }
+            let denom = coeffs[i].to_f64() * reactants[i].mol_weight
+            if denom <= 0.0 {
+                fail .SyntaxError { detail: "reactant has zero molar mass" }
+            }
+            let xi = g / denom
+            if i == 0u64 || xi < min_xi {
+                min_xi = xi
+                lim_idx = i
+            }
+        }
+        if !any_pos {
+            fail .SyntaxError { detail: "at least one reactant_grams entry must be positive" }
+        }
+        has_yields = true
+        lim_name = r_names[lim_idx].clone()
+        for j in 0u64..np {
+            yields.push(min_xi * coeffs[nr + j].to_f64() * products[j].mol_weight)
+        }
+        for i in 0u64..nr {
+            let used = min_xi * coeffs[i].to_f64() * reactants[i].mol_weight
+            excess.push(std.f64.max(0.0, reactant_grams[i] - used))
+        }
+    }
+
+    let bal_str = format_balanced_equation(r_names.view_of(), p_names.view_of(), coeffs.view_of())
+    ReactionResult {
+        balanced: bal_str,
+        reactants: r_names,
+        products: p_names,
+        coefficients: coeffs,
+        atom_economy_pct: ae,
+        desired_product_index: dp_idx,
+        elements: elements,
+        user_coeffs_balanced: user_bal,
+        has_yields: has_yields,
+        limiting_reagent: lim_name,
+        theoretical_yields_g: yields,
+        excess_remaining_g: excess,
+    }
+}
