@@ -127,3 +127,69 @@ test "verify_property_spdi_normalization_idempotent" {
         }
     }
 }
+
+test "spdi_dinucleotide_trinucleotide_repeats_and_delins_parsimony" {
+    // Dinucleotide repeat "ATATATATAT": deleting "AT" at pos0=6 must left-align to pos0=0
+    provide { InMemoryRefSeqCap("NC_REP.1", "ATATATATAT") } {
+        let sp_del = normalize_spdi(6u64, "AT", "")?
+        assert sp_del.pos0 == 0u64 && sp_del.deleted == "AT" && sp_del.inserted == ""
+        let sp_ins = normalize_spdi(8u64, "", "AT")?
+        assert sp_ins.pos0 == 0u64 && sp_ins.deleted == "" && sp_ins.inserted == "AT"
+    }
+
+    // Trinucleotide repeat "GCAGCAGCAGCA": deleting "CAG" at pos0=7 rolls left across partial boundary
+    provide { InMemoryRefSeqCap("NC_CAG.1", "GCAGCAGCAGCA") } {
+        let sp_cag = normalize_spdi(7u64, "CAG", "")?
+        assert sp_cag.pos0 == 0u64 && sp_cag.deleted == "GCA" && sp_cag.inserted == ""
+    }
+
+    // Complex delins parsimony: trim shared suffix "AT" and shared prefix "G"
+    // Ref: "AAGGGATCCC", pos0=2 ("GGGAT") -> "GTTAT" => pos0=3, del="GG", ins="TT"
+    provide { InMemoryRefSeqCap("NC_DELINS.1", "AAGGGATCCC") } {
+        let sp_di = normalize_spdi(2u64, "GGGAT", "GTTAT")?
+        assert sp_di.pos0 == 3u64 && sp_di.deleted == "GG" && sp_di.inserted == "TT"
+    }
+
+    // HGVS -> SPDI conversion inside homopolymer for del, ins, dup, delins
+    provide { InMemoryRefSeqCap("NC_HOMO.1", "ATCGGGGAT") } {
+        let h_del = hgvs_to_spdi(parse_hgvs("g.5_6del")?)?
+        assert h_del.pos0 == 3u64 && h_del.deleted == "GG" && h_del.inserted == ""
+        let h_ins = hgvs_to_spdi(parse_hgvs("g.6_7insGG")?)?
+        assert h_ins.pos0 == 3u64 && h_ins.deleted == "" && h_ins.inserted == "GG"
+        let h_dup = hgvs_to_spdi(parse_hgvs("g.6_7dup")?)?
+        assert h_dup.pos0 == 3u64 && h_dup.deleted == "" && h_dup.inserted == "GG"
+    }
+
+    // Non-adjacent insertion range rejected
+    assert normalize_json("{\"hgvs\":\"g.5_7insA\",\"ref_seq\":\"ATCGGGGAT\"}").contains("\"ok\":false")
+    assert normalize_json("{\"hgvs\":\"g.5insA\",\"ref_seq\":\"ATCGGGGAT\"}").contains("\"ok\":false")
+
+    // Mismatched deleted allele in direct SPDI input rejected
+    assert normalize_json("{\"ref_seq\":\"ACGT\",\"pos0\":0,\"deleted\":\"TT\",\"inserted\":\"\"}").contains("\"ok\":false")
+}
+
+test "verify_property_spdi_repeat_rich_idempotency" {
+    let seq = "ATATATATATGCAGCAGCAGGGGGGTTTTCCCC"
+    verify.property(.{ seed: 202652u64, trials: 200u64, name: "spdi_repeat_idempotent" }) { mut t =>
+        let pos0 = t.pick(seq.len() - 5u64)
+        let dlen = t.pick(5u64)
+        let del: str = seq[pos0..pos0 + dlen].clone()
+        let ilen = t.pick(5u64)
+        let alphabet: Vec<str> = ["A", "C", "G", "T"]
+        let ins = ""
+        for _ in 0u64..ilen {
+            ins.push(alphabet[t.pick(4u64)])
+        }
+        provide { InMemoryRefSeqCap("NC_REP2.1", seq) } {
+            let n1 = normalize_spdi(pos0, del, ins) catch {
+                HgvsError.SyntaxError { .. } => return false
+                HgvsError.OutOfBounds { .. } => return false
+            }
+            let n2 = normalize_spdi(n1.pos0, n1.deleted, n1.inserted) catch {
+                HgvsError.SyntaxError { .. } => return false
+                HgvsError.OutOfBounds { .. } => return false
+            }
+            n1 == n2
+        }
+    }
+}
