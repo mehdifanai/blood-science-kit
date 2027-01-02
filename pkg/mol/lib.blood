@@ -508,6 +508,10 @@ priv fn split_ws(line: str) -> Vec<str> {
     out
 }
 
+priv fn canonical_bond_key(u: u64, v: u64) -> str {
+    if u < v { "$u:$v" } else { "$v:$u" }
+}
+
 /// Parse an MDL Molfile (V2000 or V3000) into a `Molecule` retaining 2D/3D coordinates.
 pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
     let lines = text.lines()
@@ -519,6 +523,7 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
     if counts.contains("V3000") {
         let atoms: Vec<Atom> = []
         let bonds: Vec<Bond> = []
+        let seen_bonds: Map<str, u64> = Map.new()
         let in_atom = false
         let in_bond = false
         for raw_l in lines {
@@ -573,9 +578,11 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
                     if a1 == a2 {
                         fail .SyntaxError { detail: "self-loop bond in V3000 Molfile" }
                     }
-                    if find_bond_between(bonds.view_of(), a1 - 1u64, a2 - 1u64) is .Some(_) {
+                    let bkey = canonical_bond_key(a1 - 1u64, a2 - 1u64)
+                    if seen_bonds.contains(bkey) {
                         fail .SyntaxError { detail: "duplicate bond in V3000 Molfile" }
                     }
+                    seen_bonds.insert(bkey, bonds.len())
                     let ord = match bt {
                         2u64 => BondOrder.Double
                         3u64 => BondOrder.Triple
@@ -616,6 +623,7 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
         atoms.push(a)
     }
     let bonds: Vec<Bond> = []
+    let seen_bonds: Map<str, u64> = Map.new()
     for bi in 0u64..nb {
         let line = lines[4u64 + na + bi]
         let toks = split_ws(line)
@@ -637,9 +645,11 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
             if a1 == a2 {
                 fail .SyntaxError { detail: "self-loop bond in V2000 Molfile" }
             }
-            if find_bond_between(bonds.view_of(), a1 - 1u64, a2 - 1u64) is .Some(_) {
+            let bkey = canonical_bond_key(a1 - 1u64, a2 - 1u64)
+            if seen_bonds.contains(bkey) {
                 fail .SyntaxError { detail: "duplicate bond in V2000 Molfile" }
             }
+            seen_bonds.insert(bkey, bonds.len())
             let ord = match bt {
                 2u64 => BondOrder.Double
                 3u64 => BondOrder.Triple
@@ -762,81 +772,106 @@ pub fn implicit_h_count(mol: Molecule, idx: u64) -> u8 {
     if diff > 0i64 { diff.to_u8() } else { 0u8 }
 }
 
-priv fn collect_horton_cycles(adj: [Vec<u64>], bonds: [Bond]) -> Vec<Vec<u64>> {
+@derive(Copy)
+priv struct HortonCand {
+    len: u64,
+    root: u64,
+    bond_idx: u64,
+}
+
+priv fn bfs_parent_tree(adj: [Vec<u64>], root: u64) -> Vec<i64> {
     let n = adj.len()
-    let candidates: Vec<Vec<u64>> = []
+    let parent: Vec<i64> = Vec.filled(n, -1i64)
+    let visited: Vec<bool> = Vec.filled(n, false)
+    let queue: Vec<u64> = [root]
+    visited[root] = true
+    let qh: u64 = 0u64
+    while qh < queue.len() {
+        let cur = queue[qh]
+        qh += 1u64
+        for nb in adj[cur] {
+            if !visited[nb] {
+                visited[nb] = true
+                parent[nb] = cur.to_i64()
+                queue.push(nb)
+            }
+        }
+    }
+    parent
+}
+
+priv fn collect_horton_cycles(adj: [Vec<u64>], bonds: [Bond]) -> Vec<HortonCand> {
+    let n = adj.len()
+    let candidates: Vec<HortonCand> = []
     for x in 0u64..n {
         if adj[x].len() < 2u64 { continue }
         let parent: Vec<i64> = Vec.filled(n, -1i64)
         let visited: Vec<bool> = Vec.filled(n, false)
+        let dist: Vec<u64> = Vec.filled(n, 0u64)
+        let branch: Vec<u64> = Vec.filled(n, n)
         let queue: Vec<u64> = [x]
         visited[x] = true
+        branch[x] = x
         let qh: u64 = 0u64
         while qh < queue.len() {
             let cur = queue[qh]
             qh += 1u64
+            let next_dist = dist[cur] + 1u64
             for nb in adj[cur] {
                 if !visited[nb] {
                     visited[nb] = true
                     parent[nb] = cur.to_i64()
+                    dist[nb] = next_dist
+                    branch[nb] = if cur == x { nb } else { branch[cur] }
                     queue.push(nb)
                 }
             }
         }
-        for b in bonds {
+        for bi in 0u64..bonds.len() {
+            let b = bonds[bi]
             let u = b.a
             let v = b.b
             if !visited[u] || !visited[v] { continue }
             if parent[u] == v.to_i64() || parent[v] == u.to_i64() { continue }
-            let pu: Vec<u64> = []
-            let in_pu: Vec<bool> = Vec.filled(n, false)
-            let cu = u.to_i64()
-            while cu >= 0i64 {
-                let uu = cu.to_u64()
-                pu.push(uu)
-                if uu != x { in_pu[uu] = true }
-                cu = parent[uu]
-            }
-            let pv: Vec<u64> = []
-            let cv = v.to_i64()
-            let disjoint = true
-            while cv >= 0i64 {
-                let vv = cv.to_u64()
-                if vv != x {
-                    if in_pu[vv] {
-                        disjoint = false
-                        break
-                    }
-                    pv.push(vv)
-                }
-                cv = parent[vv]
-            }
-            if !disjoint { continue }
-            let cyc: Vec<u64> = []
-            let k = pu.len()
-            while k > 0u64 {
-                k -= 1u64
-                cyc.push(pu[k])
-            }
-            for w in pv {
-                cyc.push(w)
-            }
-            if cyc.len() >= 3u64 {
-                candidates.push(cyc)
+            if branch[u] == branch[v] { continue }
+            let clen = dist[u] + dist[v] + 1u64
+            if clen >= 3u64 {
+                candidates.push(HortonCand { len: clen, root: x, bond_idx: bi })
             }
         }
     }
     candidates
 }
 
-priv fn find_bond_index(bonds: [Bond], u: u64, v: u64) -> Option<u64> {
-    for bi in 0u64..bonds.len() {
-        let b = bonds[bi]
-        if (b.a == u && b.b == v) || (b.a == v && b.b == u) {
-            return .Some(bi)
-        }
+priv fn materialize_horton_cycle(root: u64, u: u64, v: u64, parents: [i64]) -> Vec<u64> {
+    let pu: Vec<u64> = []
+    let cu = u.to_i64()
+    while cu >= 0i64 {
+        let uu = cu.to_u64()
+        pu.push(uu)
+        if uu == root { break }
+        cu = parents[uu]
     }
-    .None
+    let cyc: Vec<u64> = []
+    let k = pu.len()
+    while k > 0u64 {
+        k -= 1u64
+        cyc.push(pu[k])
+    }
+    let cv = v.to_i64()
+    while cv >= 0i64 {
+        let vv = cv.to_u64()
+        if vv == root { break }
+        cyc.push(vv)
+        cv = parents[vv]
+    }
+    cyc
+}
+
+priv fn flip_bit(mut vec: Vec<u64>, bi: u64) {
+    let wi = bi >> 6u64
+    let bit = bi & 63u64
+    vec[wi] = vec[wi] ^ (1u64 << bit)
 }
 
 priv fn lowest_set_bit(vec: [u64]) -> Option<u64> {
@@ -854,15 +889,21 @@ priv fn lowest_set_bit(vec: [u64]) -> Option<u64> {
 }
 
 /// Perceive an exact Smallest Set of Smallest Rings (SSSR / Minimum Cycle Basis)
-/// using Horton's `(v, e)` cycle candidates and GF(2) Gaussian elimination up to `E - V + C`.
+/// using compact Horton `(v, e)` cycle candidates, lazy parent trees, and GF(2) elimination up to `E - V + C`.
 pub fn perceive_sssr(mol: Molecule) -> Vec<Vec<u64>> {
     let n = mol.atoms.len()
     if n < 3u64 { return [] }
     let adj: Vec<Vec<u64>> = []
     for _ in 0u64..n { adj.push([]) }
-    for b in mol.bonds {
+    let bond_lookup: Map<str, u64> = Map.new()
+    for bi in 0u64..mol.bonds.len() {
+        let b = mol.bonds[bi]
         adj[b.a].push(b.b)
         adj[b.b].push(b.a)
+        let bkey = canonical_bond_key(b.a, b.b)
+        if !bond_lookup.contains(bkey) {
+            bond_lookup.insert(bkey, bi)
+        }
     }
     // Count connected components for cyclomatic number
     let vis = Vec.filled(n, false)
@@ -894,44 +935,60 @@ pub fn perceive_sssr(mol: Molecule) -> Vec<Vec<u64>> {
 
     let candidates = collect_horton_cycles(adj.view_of(), mol.bonds.view_of())
     candidates.sort_by { a, b =>
-        if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal }
+        if a.len < b.len { .Less } else if a.len > b.len { .Greater }
+        else if a.root < b.root { .Less } else if a.root > b.root { .Greater }
+        else if a.bond_idx < b.bond_idx { .Less } else if a.bond_idx > b.bond_idx { .Greater }
+        else { .Equal }
     }
 
-    // Select shortest cycles that are linearly independent in the GF(2) cycle space
+    // Select shortest cycles that are linearly independent in the GF(2) cycle space.
+    // Lazy per-root parent cache avoids storing O(V^3) candidate vertex paths.
+    let parents_cache: Vec<Vec<i64>> = []
+    for _ in 0u64..n { parents_cache.push([]) }
     let words = (e_count + 63u64) / 64u64
     let selected: Vec<Vec<u64>> = []
     let basis_pivots: Vec<u64> = []
     let basis_vecs: Vec<Vec<u64>> = []
-    for cyc in candidates {
+    for cand in candidates {
         if selected.len() >= target_rings { break }
-        let mask = ring_atom_mask(n, cyc.view_of())
-        let dup = for prev_r in selected {
-            if prev_r.len() != cyc.len() { continue }
-            let all_in = for a in prev_r {
-                if !mask[a] { break false }
-            } else {
-                true
-            }
-            if all_in { break true }
-        } else {
-            false
+        if parents_cache[cand.root].is_empty() {
+            parents_cache[cand.root] = bfs_parent_tree(adj.view_of(), cand.root)
         }
-        if dup { continue }
+        let parents = parents_cache[cand.root].view_of()
+        let b = mol.bonds[cand.bond_idx]
+        let u = b.a
+        let v = b.b
 
         let evec: Vec<u64> = Vec.filled(words, 0u64)
-        let clen = cyc.len()
-        let valid_cycle = for ci in 0u64..clen {
-            let u = cyc[ci]
-            let v = cyc[(ci + 1u64) % clen]
-            if find_bond_index(mol.bonds.view_of(), u, v) is .Some(bi) {
-                let wi = bi >> 6u64
-                let bit = bi & 63u64
-                evec[wi] = evec[wi] ^ (1u64 << bit)
+        flip_bit(mut evec, cand.bond_idx)
+        let valid_cycle = true
+        let cu = u
+        while cu != cand.root {
+            let p_i64 = parents[cu]
+            if p_i64 < 0i64 { valid_cycle = false; break }
+            let pu = p_i64.to_u64()
+            if bond_lookup.lookup(canonical_bond_key(cu, pu)) is .Some(bi) {
+                flip_bit(mut evec, bi)
             } else {
-                break false
+                valid_cycle = false
+                break
             }
-        } else {
-            true
+            cu = pu
+        }
+        if valid_cycle {
+            let cv = v
+            while cv != cand.root {
+                let p_i64 = parents[cv]
+                if p_i64 < 0i64 { valid_cycle = false; break }
+                let pv = p_i64.to_u64()
+                if bond_lookup.lookup(canonical_bond_key(cv, pv)) is .Some(bi) {
+                    flip_bit(mut evec, bi)
+                } else {
+                    valid_cycle = false
+                    break
+                }
+                cv = pv
+            }
         }
         if !valid_cycle { continue }
 
@@ -947,9 +1004,23 @@ pub fn perceive_sssr(mol: Molecule) -> Vec<Vec<u64>> {
             }
         }
         if lowest_set_bit(evec.view_of()) is .Some(new_piv) {
+            let cyc = materialize_horton_cycle(cand.root, u, v, parents)
+            let mask = ring_atom_mask(n, cyc.view_of())
+            let dup = for prev_r in selected {
+                if prev_r.len() != cyc.len() { continue }
+                let all_in = for a in prev_r {
+                    if !mask[a] { break false }
+                } else {
+                    true
+                }
+                if all_in { break true }
+            } else {
+                false
+            }
+            if dup { continue }
             basis_pivots.push(new_piv)
             basis_vecs.push(evec)
-            selected.push(cyc.clone())
+            selected.push(cyc)
         }
     }
     selected
@@ -1003,9 +1074,9 @@ pub fn kekulize(mol: Molecule) -> Molecule {
             }
             if a.symbol == "C" && !ext_dbl {
                 needs_dbl[i] = true
-            } else if a.symbol == "N" && !ext_dbl && ((a.explicit_h <= 0i8 && (tot_deg <= 2u64 || (a.formal_charge == 1i8 && tot_deg == 3u64))) || (a.formal_charge == 1i8 && a.explicit_h == 1i8 && tot_deg == 2u64)) {
+            } else if a.symbol == "N" && !ext_dbl && ((a.formal_charge == 0i8 && a.explicit_h <= 0i8 && tot_deg <= 2u64) || (a.formal_charge == 1i8 && ((a.explicit_h <= 0i8 && tot_deg == 3u64) || (a.explicit_h == 1i8 && tot_deg == 2u64)))) {
                 needs_dbl[i] = true
-            } else if a.symbol == "P" && a.explicit_h <= 0i8 && tot_deg <= 2u64 && !ext_dbl {
+            } else if a.symbol == "P" && !ext_dbl && ((a.formal_charge == 0i8 && a.explicit_h <= 0i8 && tot_deg <= 2u64) || (a.formal_charge == 1i8 && ((a.explicit_h <= 0i8 && tot_deg == 3u64) || (a.explicit_h == 1i8 && tot_deg == 2u64)))) {
                 needs_dbl[i] = true
             }
         }

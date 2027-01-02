@@ -316,6 +316,19 @@ test "sssr_cubane_polycyclic_aromatic_kekulize_and_multidigit_rings" {
     for b in kekulize(phosp).bonds { if b.order == .Double { ph_dbl += 1u64 } }
     assert ph_dbl == 3u64
 
+    // Anionic phospholide [p-]1cccc1 and pyrrolide [n-]1cccc1 donate a lone pair (2 double bonds on the 4 carbons)
+    let phospholide = parse_smiles("[p-]1cccc1")?
+    assert perceive_sssr(phospholide).len() == 1u64
+    let pl_dbl: u64 = 0u64
+    for b in kekulize(phospholide).bonds { if b.order == .Double { pl_dbl += 1u64 } }
+    assert pl_dbl == 2u64
+
+    let pyrrolide = parse_smiles("[n-]1cccc1")?
+    assert perceive_sssr(pyrrolide).len() == 1u64
+    let pyr_dbl: u64 = 0u64
+    for b in kekulize(pyrrolide).bonds { if b.order == .Double { pyr_dbl += 1u64 } }
+    assert pyr_dbl == 2u64
+
     // Multi-digit %10 ring closure (cyclohexane)
     let cyc10 = parse_smiles("C%10CCCCC%10")?
     assert perceive_sssr(cyc10).len() == 1u64
@@ -328,6 +341,66 @@ test "sssr_cubane_polycyclic_aromatic_kekulize_and_multidigit_rings" {
         MolError.UnsupportedElement { .. } => false
     }
     assert conflict_err
+}
+
+test "v3000_duplicate_bond_and_ladder_sssr_scale" {
+    // V3000 duplicate bond rejected in O(1) via canonical pair map
+    let dup_v3000 = "dup\n  blood\n\n  0  0  0     0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 2 2 0 0 0\nM  V30 BEGIN ATOM\nM  V30 1 C 0.0 0.0 0.0 0\nM  V30 2 C 1.5 0.0 0.0 0\nM  V30 END ATOM\nM  V30 BEGIN BOND\nM  V30 1 1 1 2\nM  V30 2 1 2 1\nM  V30 END BOND\nM  V30 END CTAB\nM  END\n"
+    let dup_err = try { let _ = parse_molfile(dup_v3000)?; false } catch {
+        MolError.SyntaxError { .. } => true
+        MolError.InvalidValence { .. } => false
+        MolError.UnsupportedElement { .. } => false
+    }
+    assert dup_err
+
+    // 200-atom V3000 chain parses cleanly and has 0 rings
+    let chain = "chain200\n  blood\n\n  0  0  0     0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 200 199 0 0 0\nM  V30 BEGIN ATOM\n"
+    for i in 1u64..201u64 {
+        chain.push("M  V30 $i C $i.0 0.0 0.0 0\n")
+    }
+    chain.push("M  V30 END ATOM\nM  V30 BEGIN BOND\n")
+    for i in 1u64..200u64 {
+        let j = i + 1u64
+        chain.push("M  V30 $i 1 $i $j\n")
+    }
+    chain.push("M  V30 END BOND\nM  V30 END CTAB\nM  END\n")
+    let chain_mol = parse_molfile(chain)?
+    assert chain_mol.atoms.len() == 200u64
+    assert chain_mol.bonds.len() == 199u64
+    assert perceive_sssr(chain_mol).len() == 0u64
+
+    // 2-row ladder with k=20 rungs listed first: exactly k - 1 = 19 minimal 4-cycles
+    let k: u64 = 20u64
+    let ladder = "ladder20\n  blood\n\n  0  0  0     0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 40 58 0 0 0\nM  V30 BEGIN ATOM\n"
+    for i in 1u64..(2u64 * k + 1u64) {
+        let row = if i <= k { "0.0" } else { "1.5" }
+        let col = if i <= k { i } else { i - k }
+        ladder.push("M  V30 $i C $col.0 $row 0.0 0\n")
+    }
+    ladder.push("M  V30 END ATOM\nM  V30 BEGIN BOND\n")
+    let bid: u64 = 1u64
+    // Rungs first (worst-case ordering for naive Horton candidate storage)
+    for r in 1u64..(k + 1u64) {
+        let bot = r + k
+        ladder.push("M  V30 $bid 1 $r $bot\n")
+        bid += 1u64
+    }
+    for r in 1u64..k {
+        let nr = r + 1u64
+        ladder.push("M  V30 $bid 1 $r $nr\n")
+        bid += 1u64
+        let br = r + k
+        let bnr = nr + k
+        ladder.push("M  V30 $bid 1 $br $bnr\n")
+        bid += 1u64
+    }
+    ladder.push("M  V30 END BOND\nM  V30 END CTAB\nM  END\n")
+    let ladder_mol = parse_molfile(ladder)?
+    let rings = perceive_sssr(ladder_mol)
+    assert rings.len() == k - 1u64
+    for ring in rings {
+        assert ring.len() == 4u64
+    }
 }
 
 test "verify_property_sssr_cyclomatic_exact" {

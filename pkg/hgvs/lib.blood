@@ -314,11 +314,12 @@ pub fn normalize_spdi(pos0_in: u64, deleted_in: str, inserted_in: str) -> SpdiVa
         // If one allele is empty and pos0 > 0, check if shifting left matches the trailing base of the non-empty allele.
         if (dl == 0u64 || il == 0u64) && !(dl == 0u64 && il == 0u64) && pos0 > 0u64 {
             let .Some(prev_b) = RefSeqCap.base_at(pos0 - 1u64) else { break }
+            let prev_ub = std.text.ascii_upper(prev_b)
             let last_b = if dl > 0u64 { del.byte(dl - 1u64) } else { ins.byte(il - 1u64) }
-            if prev_b == last_b {
+            if prev_ub == last_b {
                 let p_str: str = ""
-                if prev_b < 128u8 {
-                    std.text.push_byte(mut p_str, prev_b)
+                if prev_ub < 128u8 {
+                    std.text.push_byte(mut p_str, prev_ub)
                 }
                 pos0 -= 1u64
                 if dl > 0u64 {
