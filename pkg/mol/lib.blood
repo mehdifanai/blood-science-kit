@@ -570,6 +570,12 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
                 let a1 = parse_u64_or(toks[2u64], 1u64)
                 let a2 = parse_u64_or(toks[3u64], 1u64)
                 if a1 >= 1u64 && a2 >= 1u64 && a1 <= atoms.len() && a2 <= atoms.len() {
+                    if a1 == a2 {
+                        fail .SyntaxError { detail: "self-loop bond in V3000 Molfile" }
+                    }
+                    if find_bond_between(bonds.view_of(), a1 - 1u64, a2 - 1u64) is .Some(_) {
+                        fail .SyntaxError { detail: "duplicate bond in V3000 Molfile" }
+                    }
                     let ord = match bt {
                         2u64 => BondOrder.Double
                         3u64 => BondOrder.Triple
@@ -628,6 +634,12 @@ pub fn parse_molfile(text: str) -> Molecule fails { MolError } {
             fail .SyntaxError { detail: "malformed V2000 bond line $bi" }
         }
         if a1 >= 1u64 && a2 >= 1u64 && a1 <= atoms.len() && a2 <= atoms.len() {
+            if a1 == a2 {
+                fail .SyntaxError { detail: "self-loop bond in V2000 Molfile" }
+            }
+            if find_bond_between(bonds.view_of(), a1 - 1u64, a2 - 1u64) is .Some(_) {
+                fail .SyntaxError { detail: "duplicate bond in V2000 Molfile" }
+            }
             let ord = match bt {
                 2u64 => BondOrder.Double
                 3u64 => BondOrder.Triple
@@ -750,34 +762,71 @@ pub fn implicit_h_count(mol: Molecule, idx: u64) -> u8 {
     if diff > 0i64 { diff.to_u8() } else { 0u8 }
 }
 
-priv fn bfs_shortest_path_excluding(adj: [Vec<u64>], src: u64, dst: u64) -> Option<Vec<u64>> {
+priv fn collect_horton_cycles(adj: [Vec<u64>], bonds: [Bond]) -> Vec<Vec<u64>> {
     let n = adj.len()
-    let parent: Vec<i64> = Vec.filled(n, -1i64)
-    let visited: Vec<bool> = Vec.filled(n, false)
-    let queue: Vec<u64> = [src]
-    visited[src] = true
-    let q_head: u64 = 0u64
-    while q_head < queue.len() {
-        let u = queue[q_head]
-        q_head += 1u64
-        if u == dst { break }
-        for nb in adj[u] {
-            if (u == src && nb == dst) || (u == dst && nb == src) { continue }
-            if !visited[nb] {
-                visited[nb] = true
-                parent[nb] = u.to_i64()
-                queue.push(nb)
+    let candidates: Vec<Vec<u64>> = []
+    for x in 0u64..n {
+        if adj[x].len() < 2u64 { continue }
+        let parent: Vec<i64> = Vec.filled(n, -1i64)
+        let visited: Vec<bool> = Vec.filled(n, false)
+        let queue: Vec<u64> = [x]
+        visited[x] = true
+        let qh: u64 = 0u64
+        while qh < queue.len() {
+            let cur = queue[qh]
+            qh += 1u64
+            for nb in adj[cur] {
+                if !visited[nb] {
+                    visited[nb] = true
+                    parent[nb] = cur.to_i64()
+                    queue.push(nb)
+                }
+            }
+        }
+        for b in bonds {
+            let u = b.a
+            let v = b.b
+            if !visited[u] || !visited[v] { continue }
+            if parent[u] == v.to_i64() || parent[v] == u.to_i64() { continue }
+            let pu: Vec<u64> = []
+            let in_pu: Vec<bool> = Vec.filled(n, false)
+            let cu = u.to_i64()
+            while cu >= 0i64 {
+                let uu = cu.to_u64()
+                pu.push(uu)
+                if uu != x { in_pu[uu] = true }
+                cu = parent[uu]
+            }
+            let pv: Vec<u64> = []
+            let cv = v.to_i64()
+            let disjoint = true
+            while cv >= 0i64 {
+                let vv = cv.to_u64()
+                if vv != x {
+                    if in_pu[vv] {
+                        disjoint = false
+                        break
+                    }
+                    pv.push(vv)
+                }
+                cv = parent[vv]
+            }
+            if !disjoint { continue }
+            let cyc: Vec<u64> = []
+            let k = pu.len()
+            while k > 0u64 {
+                k -= 1u64
+                cyc.push(pu[k])
+            }
+            for w in pv {
+                cyc.push(w)
+            }
+            if cyc.len() >= 3u64 {
+                candidates.push(cyc)
             }
         }
     }
-    if !visited[dst] { return .None }
-    let path: Vec<u64> = []
-    let cur = dst.to_i64()
-    while cur >= 0i64 {
-        path.push(cur.to_u64())
-        cur = parent[cur.to_u64()]
-    }
-    .Some(path)
+    candidates
 }
 
 priv fn find_bond_index(bonds: [Bond], u: u64, v: u64) -> Option<u64> {
@@ -804,8 +853,8 @@ priv fn lowest_set_bit(vec: [u64]) -> Option<u64> {
     .None
 }
 
-/// Perceive a Smallest Set of Smallest Rings (SSSR) using shortest cycles over each bond
-/// and GF(2) cycle-space Gaussian elimination up to the cyclomatic number (`E - V + C`).
+/// Perceive an exact Smallest Set of Smallest Rings (SSSR / Minimum Cycle Basis)
+/// using Horton's `(v, e)` cycle candidates and GF(2) Gaussian elimination up to `E - V + C`.
 pub fn perceive_sssr(mol: Molecule) -> Vec<Vec<u64>> {
     let n = mol.atoms.len()
     if n < 3u64 { return [] }
@@ -843,14 +892,7 @@ pub fn perceive_sssr(mol: Molecule) -> Vec<Vec<u64>> {
     }
     if target_rings == 0u64 { return [] }
 
-    let candidates: Vec<Vec<u64>> = []
-    for b in mol.bonds {
-        if bfs_shortest_path_excluding(adj.view_of(), b.a, b.b) is .Some(cyc) {
-            if cyc.len() >= 3u64 {
-                candidates.push(cyc)
-            }
-        }
-    }
+    let candidates = collect_horton_cycles(adj.view_of(), mol.bonds.view_of())
     candidates.sort_by { a, b =>
         if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal }
     }
@@ -943,7 +985,8 @@ pub fn kekulize(mol: Molecule) -> Molecule {
         return Molecule { name: mol.name.clone(), atoms: mol.atoms.clone(), bonds: out_bonds }
     }
     // Atoms eligible to carry an aromatic double bond: aromatic C (without exocyclic =O/=N/=S),
-    // pyridine-like aromatic N/P (degree <= 2, no explicit H), or cationic N+ (charge +1, degree 3).
+    // pyridine-like aromatic N/P (degree <= 2, no explicit H), cationic N+ (charge +1, degree 3),
+    // or protonated pyridinium [nH+] (charge +1, explicit_h 1, degree 2).
     let needs_dbl: Vec<bool> = Vec.filled(mol.atoms.len(), false)
     for i in 0u64..mol.atoms.len() {
         let a = mol.atoms[i]
@@ -960,7 +1003,7 @@ pub fn kekulize(mol: Molecule) -> Molecule {
             }
             if a.symbol == "C" && !ext_dbl {
                 needs_dbl[i] = true
-            } else if a.symbol == "N" && a.explicit_h <= 0i8 && !ext_dbl && (tot_deg <= 2u64 || (a.formal_charge == 1i8 && tot_deg == 3u64)) {
+            } else if a.symbol == "N" && !ext_dbl && ((a.explicit_h <= 0i8 && (tot_deg <= 2u64 || (a.formal_charge == 1i8 && tot_deg == 3u64))) || (a.formal_charge == 1i8 && a.explicit_h == 1i8 && tot_deg == 2u64)) {
                 needs_dbl[i] = true
             } else if a.symbol == "P" && a.explicit_h <= 0i8 && tot_deg <= 2u64 && !ext_dbl {
                 needs_dbl[i] = true

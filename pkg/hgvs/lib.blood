@@ -358,8 +358,9 @@ priv fn ref_slice(start0: u64, end0: u64) -> str needs { RefSeqCap } fails { Hgv
         let .Some(b) = RefSeqCap.base_at(i) else {
             fail .OutOfBounds { detail: "missing base at $i" }
         }
-        if b < 128u8 {
-            std.text.push_byte(mut s, b)
+        let ub = std.text.ascii_upper(b)
+        if ub < 128u8 {
+            std.text.push_byte(mut s, ub)
         }
     }
     s
@@ -393,7 +394,7 @@ pub fn hgvs_to_spdi(v: HgvsVariant) -> SpdiVariant needs { RefSeqCap } fails { H
             normalize_spdi(p0, actual, "")?
         }
         .Ins => {
-            if v.pos_end != v.pos_start + 1u64 {
+            if v.pos_end <= v.pos_start || (v.pos_end - v.pos_start) != 1u64 {
                 fail .SyntaxError { detail: "HGVS insertion requires two adjacent positions (e.g. c.5_6ins...)" }
             }
             if v.pos_start > RefSeqCap.seq_len() {
