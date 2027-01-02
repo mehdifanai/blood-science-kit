@@ -1,0 +1,315 @@
+namespace blood_kinetics
+
+priv fn escape_xml(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        match b {
+            38u8 => buf.push_str("&amp;")
+            60u8 => buf.push_str("&lt;")
+            62u8 => buf.push_str("&gt;")
+            34u8 => buf.push_str("&quot;")
+            39u8 => buf.push_str("&#39;")
+            _ => {
+                if b >= 0x20u8 && b != 0x7Fu8 {
+                    buf.push_byte(b)
+                }
+            }
+        }
+    }
+    buf.to_str() catch {
+        std.Malformed { .. } => {
+            let safe: str = ""
+            for i in 0u64..s.len() {
+                let b = s.byte(i)
+                match b {
+                    38u8 => safe.push("&amp;")
+                    60u8 => safe.push("&lt;")
+                    62u8 => safe.push("&gt;")
+                    34u8 => safe.push("&quot;")
+                    39u8 => safe.push("&#39;")
+                    _ => {
+                        if b >= 0x20u8 && b < 0x7Fu8 {
+                            std.text.push_byte(mut safe, b)
+                        }
+                    }
+                }
+            }
+            safe
+        }
+    }
+}
+
+priv fn fmt_svg_f64(x: f64, decimals: u8) -> str {
+    if !std.f64.is_finite(x) {
+        return "0"
+    }
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, decimals)
+    s
+}
+
+priv fn flog10_svg(x: f64) -> f64 {
+    std.f64.ln(x) / 2.30258509299404568402
+}
+
+priv fn push_axes(
+    mut s: str,
+    x0: f64,
+    y0: f64,
+    pw: f64,
+    ph: f64,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    x_label: str,
+    y_label: str,
+    title: str,
+) {
+    let x_span = x_max - x_min
+    let y_span = y_max - y_min
+    // Subtle hairline grid (4 divisions)
+    s.push("<g stroke=\"currentColor\" stroke-opacity=\"0.14\" stroke-width=\"1\">")
+    for gi in 1u64..4u64 {
+        let frac = gi.to_f64() / 4.0
+        let gx = x0 + frac * pw
+        let gy = y0 + ph - frac * ph
+        s.push("<line x1=\"${fmt_svg_f64(gx, 1u8)}\" y1=\"${fmt_svg_f64(y0, 1u8)}\" x2=\"${fmt_svg_f64(gx, 1u8)}\" y2=\"${fmt_svg_f64(y0 + ph, 1u8)}\"/>")
+        s.push("<line x1=\"${fmt_svg_f64(x0, 1u8)}\" y1=\"${fmt_svg_f64(gy, 1u8)}\" x2=\"${fmt_svg_f64(x0 + pw, 1u8)}\" y2=\"${fmt_svg_f64(gy, 1u8)}\"/>")
+    }
+    s.push("</g>")
+    // Primary axes
+    s.push("<g stroke=\"currentColor\" stroke-opacity=\"0.65\" stroke-width=\"1.2\">")
+    s.push("<line x1=\"${fmt_svg_f64(x0, 1u8)}\" y1=\"${fmt_svg_f64(y0 + ph, 1u8)}\" x2=\"${fmt_svg_f64(x0 + pw, 1u8)}\" y2=\"${fmt_svg_f64(y0 + ph, 1u8)}\"/>")
+    s.push("<line x1=\"${fmt_svg_f64(x0, 1u8)}\" y1=\"${fmt_svg_f64(y0, 1u8)}\" x2=\"${fmt_svg_f64(x0, 1u8)}\" y2=\"${fmt_svg_f64(y0 + ph, 1u8)}\"/>")
+    s.push("</g>")
+    // Tick labels
+    s.push("<g fill=\"currentColor\" fill-opacity=\"0.78\" font-family=\"ui-monospace, Consolas, monospace\" font-size=\"9.5\">")
+    for ti in 0u64..5u64 {
+        let frac = ti.to_f64() / 4.0
+        let tx = x0 + frac * pw
+        let xv = x_min + frac * x_span
+        s.push("<text x=\"${fmt_svg_f64(tx, 1u8)}\" y=\"${fmt_svg_f64(y0 + ph + 14.0, 1u8)}\" text-anchor=\"middle\">${escape_xml(fmt_svg_f64(xv, 2u8))}</text>")
+        let ty = y0 + ph - frac * ph
+        let yv = y_min + frac * y_span
+        s.push("<text x=\"${fmt_svg_f64(x0 - 6.0, 1u8)}\" y=\"${fmt_svg_f64(ty + 3.0, 1u8)}\" text-anchor=\"end\">${escape_xml(fmt_svg_f64(yv, 2u8))}</text>")
+    }
+    // Axis titles & chart title
+    s.push("<text x=\"${fmt_svg_f64(x0 + pw * 0.5, 1u8)}\" y=\"230\" text-anchor=\"middle\" font-size=\"10.5\" fill-opacity=\"0.9\">${escape_xml(x_label)}</text>")
+    s.push("<text x=\"15\" y=\"${fmt_svg_f64(y0 + ph * 0.5, 1u8)}\" text-anchor=\"middle\" font-size=\"10.5\" fill-opacity=\"0.9\" transform=\"rotate(-90 15 ${fmt_svg_f64(y0 + ph * 0.5, 1u8)})\">${escape_xml(y_label)}</text>")
+    s.push("<text x=\"${fmt_svg_f64(x0, 1u8)}\" y=\"18\" text-anchor=\"start\" font-size=\"11.5\" font-weight=\"700\" fill-opacity=\"0.95\">${escape_xml(title)}</text>")
+    s.push("</g>")
+}
+
+/// Pure-Blood CSP-safe SVG saturation curve (520x240) for Michaelis-Menten kinetics.
+pub fn render_mm_svg(
+    substrate: [f64],
+    rate: [f64],
+    vmax: f64,
+    km: f64,
+) -> str {
+    let w = 520.0
+    let h = 240.0
+    let x0 = 60.0
+    let y0 = 28.0
+    let pw = 434.0
+    let ph = 170.0
+
+    let max_s = km * 2.0
+    let max_r = vmax * 1.12
+    for i in 0u64..substrate.len() {
+        if substrate[i] > max_s { max_s = substrate[i] }
+        if rate[i] > max_r { max_r = rate[i] }
+    }
+    let x_max = std.f64.max(max_s * 1.1, 1e-9)
+    let y_max = std.f64.max(max_r * 1.08, 1e-9)
+    let x_min = 0.0
+    let y_min = 0.0
+
+    let s: str = ""
+    let title = "Michaelis-Menten  Vmax=${fmt_svg_f64(vmax, 3u8)}  Km=${fmt_svg_f64(km, 3u8)}"
+    s.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${fmt_svg_f64(w, 0u8)} ${fmt_svg_f64(h, 0u8)}\" width=\"520\" height=\"240\" role=\"img\" aria-label=\"${escape_xml(title)}\">")
+    push_axes(mut s, x0, y0, pw, ph, x_min, x_max, y_min, y_max, "Substrate [S]", "Rate v", title)
+
+    // Km / 0.5*Vmax crosshair
+    let half_v = 0.5 * vmax
+    if km >= x_min && km <= x_max && half_v >= y_min && half_v <= y_max {
+        let kx = x0 + ((km - x_min) / (x_max - x_min)) * pw
+        let hy = y0 + ph - ((half_v - y_min) / (y_max - y_min)) * ph
+        s.push("<g stroke=\"#e03e52\" stroke-width=\"1.2\" stroke-dasharray=\"4 3\">")
+        s.push("<line x1=\"${fmt_svg_f64(kx, 2u8)}\" y1=\"${fmt_svg_f64(hy, 2u8)}\" x2=\"${fmt_svg_f64(kx, 2u8)}\" y2=\"${fmt_svg_f64(y0 + ph, 2u8)}\"/>")
+        s.push("<line x1=\"${fmt_svg_f64(x0, 2u8)}\" y1=\"${fmt_svg_f64(hy, 2u8)}\" x2=\"${fmt_svg_f64(kx, 2u8)}\" y2=\"${fmt_svg_f64(hy, 2u8)}\"/>")
+        s.push("</g>")
+        s.push("<circle cx=\"${fmt_svg_f64(kx, 2u8)}\" cy=\"${fmt_svg_f64(hy, 2u8)}\" r=\"3.5\" fill=\"#e03e52\"/>")
+        let lbl_x = std.f64.min(kx + 6.0, x0 + pw - 68.0)
+        s.push("<text x=\"${fmt_svg_f64(lbl_x, 1u8)}\" y=\"${fmt_svg_f64(hy - 6.0, 1u8)}\" fill=\"#e03e52\" font-family=\"ui-monospace, Consolas, monospace\" font-size=\"9.5\">(Km, 0.5 Vmax)</text>")
+    }
+
+    // Fitted curve polyline
+    let pts: str = ""
+    let steps: u64 = 80u64
+    for i in 0u64..(steps + 1u64) {
+        let sx = x_min + (i.to_f64() / steps.to_f64()) * (x_max - x_min)
+        let fv = vmax * sx / (km + sx)
+        let px = x0 + ((sx - x_min) / (x_max - x_min)) * pw
+        let py = y0 + ph - ((fv - y_min) / (y_max - y_min)) * ph
+        if i > 0u64 { pts.push(" ") }
+        pts.push("${fmt_svg_f64(px, 2u8)},${fmt_svg_f64(py, 2u8)}")
+    }
+    s.push("<polyline fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2.2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"$pts\"/>")
+
+    // Observed points
+    s.push("<g fill=\"#10b981\" stroke=\"currentColor\" stroke-width=\"0.9\">")
+    for i in 0u64..substrate.len() {
+        let px = x0 + ((substrate[i] - x_min) / (x_max - x_min)) * pw
+        let py = y0 + ph - ((rate[i] - y_min) / (y_max - y_min)) * ph
+        s.push("<circle cx=\"${fmt_svg_f64(px, 2u8)}\" cy=\"${fmt_svg_f64(py, 2u8)}\" r=\"3.4\"/>")
+    }
+    s.push("</g></svg>")
+    s
+}
+
+/// Pure-Blood CSP-safe SVG 4PL Hill log-dose curve (520x240) with EC50 marker.
+pub fn render_hill_svg(
+    dose: [f64],
+    response: [f64],
+    bottom: f64,
+    top: f64,
+    ec50: f64,
+    hill_slope: f64,
+) -> str {
+    let w = 520.0
+    let h = 240.0
+    let x0 = 60.0
+    let y0 = 28.0
+    let pw = 434.0
+    let ph = 170.0
+
+    let min_ld = flog10_svg(dose[0u64])
+    let max_ld = min_ld
+    let min_y = std.f64.min(bottom, top)
+    let max_y = std.f64.max(bottom, top)
+    for i in 0u64..dose.len() {
+        let ld = flog10_svg(dose[i])
+        if ld < min_ld { min_ld = ld }
+        if ld > max_ld { max_ld = ld }
+        if response[i] < min_y { min_y = response[i] }
+        if response[i] > max_y { max_y = response[i] }
+    }
+    let ld_pad = std.f64.max((max_ld - min_ld) * 0.12, 0.3)
+    let x_min = min_ld - ld_pad
+    let x_max = max_ld + ld_pad
+    let y_span = std.f64.max(max_y - min_y, 1e-6)
+    let y_min = min_y - y_span * 0.12
+    let y_max = max_y + y_span * 0.12
+
+    let s: str = ""
+    let title = "4PL Hill  EC50=${fmt_svg_f64(ec50, 4u8)}  h=${fmt_svg_f64(hill_slope, 3u8)}"
+    s.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${fmt_svg_f64(w, 0u8)} ${fmt_svg_f64(h, 0u8)}\" width=\"520\" height=\"240\" role=\"img\" aria-label=\"${escape_xml(title)}\">")
+    push_axes(mut s, x0, y0, pw, ph, x_min, x_max, y_min, y_max, "log10(Dose)", "Response", title)
+
+    // EC50 marker crosshair
+    let lec50 = flog10_svg(ec50)
+    let mid_y = 0.5 * (bottom + top)
+    if lec50 >= x_min && lec50 <= x_max && mid_y >= y_min && mid_y <= y_max {
+        let ex = x0 + ((lec50 - x_min) / (x_max - x_min)) * pw
+        let ey = y0 + ph - ((mid_y - y_min) / (y_max - y_min)) * ph
+        s.push("<g stroke=\"#e03e52\" stroke-width=\"1.2\" stroke-dasharray=\"4 3\">")
+        s.push("<line x1=\"${fmt_svg_f64(ex, 2u8)}\" y1=\"${fmt_svg_f64(ey, 2u8)}\" x2=\"${fmt_svg_f64(ex, 2u8)}\" y2=\"${fmt_svg_f64(y0 + ph, 2u8)}\"/>")
+        s.push("<line x1=\"${fmt_svg_f64(x0, 2u8)}\" y1=\"${fmt_svg_f64(ey, 2u8)}\" x2=\"${fmt_svg_f64(ex, 2u8)}\" y2=\"${fmt_svg_f64(ey, 2u8)}\"/>")
+        s.push("</g>")
+        s.push("<circle cx=\"${fmt_svg_f64(ex, 2u8)}\" cy=\"${fmt_svg_f64(ey, 2u8)}\" r=\"3.5\" fill=\"#e03e52\"/>")
+        let lbl_x = std.f64.min(ex + 6.0, x0 + pw - 50.0)
+        s.push("<text x=\"${fmt_svg_f64(lbl_x, 1u8)}\" y=\"${fmt_svg_f64(ey - 6.0, 1u8)}\" fill=\"#e03e52\" font-family=\"ui-monospace, Consolas, monospace\" font-size=\"9.5\">EC50</text>")
+    }
+
+    // Fitted sigmoidal curve
+    let ln_ec50 = std.f64.ln(ec50)
+    let pts: str = ""
+    let steps: u64 = 90u64
+    for i in 0u64..(steps + 1u64) {
+        let lx = x_min + (i.to_f64() / steps.to_f64()) * (x_max - x_min)
+        let ln_x = lx * 2.30258509299404568402
+        let z = std.f64.clamp(hill_slope * (ln_x - ln_ec50), -60.0, 60.0)
+        let g = 1.0 / (1.0 + fexp(z))
+        let fy = bottom + (top - bottom) * g
+        let px = x0 + ((lx - x_min) / (x_max - x_min)) * pw
+        let py = y0 + ph - ((fy - y_min) / (y_max - y_min)) * ph
+        if i > 0u64 { pts.push(" ") }
+        pts.push("${fmt_svg_f64(px, 2u8)},${fmt_svg_f64(py, 2u8)}")
+    }
+    s.push("<polyline fill=\"none\" stroke=\"#3b82f6\" stroke-width=\"2.2\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"$pts\"/>")
+
+    // Observed points
+    s.push("<g fill=\"#10b981\" stroke=\"currentColor\" stroke-width=\"0.9\">")
+    for i in 0u64..dose.len() {
+        let lx = flog10_svg(dose[i])
+        let px = x0 + ((lx - x_min) / (x_max - x_min)) * pw
+        let py = y0 + ph - ((response[i] - y_min) / (y_max - y_min)) * ph
+        s.push("<circle cx=\"${fmt_svg_f64(px, 2u8)}\" cy=\"${fmt_svg_f64(py, 2u8)}\" r=\"3.4\"/>")
+    }
+    s.push("</g></svg>")
+    s
+}
+
+/// Pure-Blood CSP-safe SVG Arrhenius plot (520x240) of ln(k) vs 1000/T.
+pub fn render_arrhenius_svg(
+    temp_k: [f64],
+    rate_k: [f64],
+    ln_a: f64,
+    slope: f64,
+    ea_kj_mol: f64,
+) -> str {
+    let w = 520.0
+    let h = 240.0
+    let x0 = 60.0
+    let y0 = 28.0
+    let pw = 434.0
+    let ph = 170.0
+
+    let min_x = 1000.0 / temp_k[0u64]
+    let max_x = min_x
+    let min_y = std.f64.ln(rate_k[0u64])
+    let max_y = min_y
+    for i in 0u64..temp_k.len() {
+        let xv = 1000.0 / temp_k[i]
+        let yv = std.f64.ln(rate_k[i])
+        if xv < min_x { min_x = xv }
+        if xv > max_x { max_x = xv }
+        if yv < min_y { min_y = yv }
+        if yv > max_y { max_y = yv }
+    }
+    let xp = std.f64.max((max_x - min_x) * 0.12, 0.05)
+    let yp = std.f64.max((max_y - min_y) * 0.15, 0.2)
+    let x_min = min_x - xp
+    let x_max = max_x + xp
+    let y_min = min_y - yp
+    let y_max = max_y + yp
+
+    let s: str = ""
+    let title = "Arrhenius  Ea=${fmt_svg_f64(ea_kj_mol, 2u8)} kJ/mol"
+    s.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${fmt_svg_f64(w, 0u8)} ${fmt_svg_f64(h, 0u8)}\" width=\"520\" height=\"240\" role=\"img\" aria-label=\"${escape_xml(title)}\">")
+    push_axes(mut s, x0, y0, pw, ph, x_min, x_max, y_min, y_max, "1000 / T [K^-1]", "ln(k)", title)
+
+    // Regression line: x_plot = 1000/T, so 1/T = x_plot/1000
+    let y_left = ln_a + slope * (x_min / 1000.0)
+    let y_right = ln_a + slope * (x_max / 1000.0)
+    let lx1 = x0
+    let ly1 = y0 + ph - ((y_left - y_min) / (y_max - y_min)) * ph
+    let lx2 = x0 + pw
+    let ly2 = y0 + ph - ((y_right - y_min) / (y_max - y_min)) * ph
+    s.push("<line x1=\"${fmt_svg_f64(lx1, 2u8)}\" y1=\"${fmt_svg_f64(ly1, 2u8)}\" x2=\"${fmt_svg_f64(lx2, 2u8)}\" y2=\"${fmt_svg_f64(ly2, 2u8)}\" stroke=\"#3b82f6\" stroke-width=\"2.2\" stroke-linecap=\"round\"/>")
+
+    // Observed points
+    s.push("<g fill=\"#10b981\" stroke=\"currentColor\" stroke-width=\"0.9\">")
+    for i in 0u64..temp_k.len() {
+        let xv = 1000.0 / temp_k[i]
+        let yv = std.f64.ln(rate_k[i])
+        let px = x0 + ((xv - x_min) / (x_max - x_min)) * pw
+        let py = y0 + ph - ((yv - y_min) / (y_max - y_min)) * ph
+        s.push("<circle cx=\"${fmt_svg_f64(px, 2u8)}\" cy=\"${fmt_svg_f64(py, 2u8)}\" r=\"3.4\"/>")
+    }
+    s.push("</g></svg>")
+    s
+}

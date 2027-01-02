@@ -1,8 +1,8 @@
 Package {
     name: "blood_science_kit_wasm"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: []
-    ffi: Ffi { symbols: ["mol_analyze", "hgvs_normalize", "cdisc_inspect", "csl_format", "mavlink_verify", "medunits_eval"] }
+    ffi: Ffi { symbols: ["mol_analyze", "hgvs_normalize", "cdisc_inspect", "csl_format", "mavlink_verify", "medunits_eval", "spectra_analyze", "cif_analyze", "phylo_analyze", "orbit_propagate", "kinetics_fit", "metrology_eval"] }
     deps: [
         Dep { name: "blood_mol", source: .Path { path: "../pkg/mol" }, caps: [] }
         Dep { name: "blood_hgvs", source: .Path { path: "../pkg/hgvs" }, caps: [] }
@@ -10,5 +10,11 @@ Package {
         Dep { name: "blood_csl", source: .Path { path: "../pkg/csl" }, caps: [] }
         Dep { name: "blood_mavlink", source: .Path { path: "../pkg/mavlink" }, caps: [] }
         Dep { name: "blood_medunits", source: .Path { path: "../pkg/medunits" }, caps: [] }
+        Dep { name: "blood_spectra", source: .Path { path: "../pkg/spectra" }, caps: [] }
+        Dep { name: "blood_cif", source: .Path { path: "../pkg/cif" }, caps: [] }
+        Dep { name: "blood_phylo", source: .Path { path: "../pkg/phylo" }, caps: [] }
+        Dep { name: "blood_orbit", source: .Path { path: "../pkg/orbit" }, caps: [] }
+        Dep { name: "blood_kinetics", source: .Path { path: "../pkg/kinetics" }, caps: [] }
+        Dep { name: "blood_metrology", source: .Path { path: "../pkg/metrology" }, caps: [] }
     ]
 }

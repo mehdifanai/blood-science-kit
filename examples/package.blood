@@ -1,6 +1,6 @@
 Package {
     name: "science_kit_cli"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "science_kit_cli.main"
     caps: [.Stdio, .Fs, .Env]
     deps: [
@@ -10,5 +10,11 @@ Package {
         Dep { name: "blood_csl", source: .Path { path: "../pkg/csl" }, caps: [] }
         Dep { name: "blood_mavlink", source: .Path { path: "../pkg/mavlink" }, caps: [] }
         Dep { name: "blood_medunits", source: .Path { path: "../pkg/medunits" }, caps: [] }
+        Dep { name: "blood_spectra", source: .Path { path: "../pkg/spectra" }, caps: [] }
+        Dep { name: "blood_cif", source: .Path { path: "../pkg/cif" }, caps: [] }
+        Dep { name: "blood_phylo", source: .Path { path: "../pkg/phylo" }, caps: [] }
+        Dep { name: "blood_orbit", source: .Path { path: "../pkg/orbit" }, caps: [] }
+        Dep { name: "blood_kinetics", source: .Path { path: "../pkg/kinetics" }, caps: [] }
+        Dep { name: "blood_metrology", source: .Path { path: "../pkg/metrology" }, caps: [] }
     ]
 }

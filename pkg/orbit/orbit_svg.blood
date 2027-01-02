@@ -1,0 +1,166 @@
+namespace blood_orbit
+
+priv fn escape_xml(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        match b {
+            38u8 => buf.push_str("&amp;")
+            60u8 => buf.push_str("&lt;")
+            62u8 => buf.push_str("&gt;")
+            34u8 => buf.push_str("&quot;")
+            39u8 => buf.push_str("&#39;")
+            _ => {
+                if b >= 0x20u8 && b != 0x7Fu8 {
+                    buf.push_byte(b)
+                }
+            }
+        }
+    }
+    buf.to_str() catch {
+        std.Malformed { .. } => {
+            let safe: str = ""
+            for i in 0u64..s.len() {
+                let b = s.byte(i)
+                match b {
+                    38u8 => safe.push("&amp;")
+                    60u8 => safe.push("&lt;")
+                    62u8 => safe.push("&gt;")
+                    34u8 => safe.push("&quot;")
+                    39u8 => safe.push("&#39;")
+                    _ => {
+                        if b >= 0x20u8 && b < 0x7Fu8 {
+                            std.text.push_byte(mut safe, b)
+                        }
+                    }
+                }
+            }
+            safe
+        }
+    }
+}
+
+priv fn fmt_f(x: f64, dec: u8) -> str {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, dec)
+    s
+}
+
+priv fn map_x(lon_deg: f64) -> f64 {
+    24.0 + ((lon_deg + 180.0) / 360.0) * 472.0
+}
+
+priv fn map_y(lat_deg: f64) -> f64 {
+    16.0 + ((90.0 - lat_deg) / 180.0) * 212.0
+}
+
+/// Render a CSP-safe pure-Blood SVG equirectangular ground-track and observer visibility map
+/// (`520x260` viewBox, zero inline `style=`, dateline-broken polyline segments).
+pub fn render_ground_track_svg(
+    sat_name: str,
+    track: [TrackPoint],
+    has_observer: bool,
+    obs: ObserverSpec,
+) -> str {
+    let s: str = ""
+    let title = if sat_name.is_empty() { "Orbital ground track" } else { "Ground track for $sat_name" }
+    s.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 520 260\" role=\"img\" aria-label=\"${escape_xml(title)}\">")
+    s.push("<rect x=\"24\" y=\"16\" width=\"472\" height=\"212\" fill=\"none\" stroke=\"currentColor\" stroke-opacity=\"0.35\" stroke-width=\"1\"/>")
+
+    // Graticule gridlines (every 60 deg longitude, every 30 deg latitude)
+    s.push("<g stroke=\"currentColor\" stroke-opacity=\"0.14\" stroke-width=\"1\">")
+    for k in 1u64..6u64 {
+        let lon = -180.0 + k.to_f64() * 60.0
+        let gx = map_x(lon)
+        s.push("<line x1=\"${fmt_f(gx, 1u8)}\" y1=\"16\" x2=\"${fmt_f(gx, 1u8)}\" y2=\"228\"/>")
+    }
+    for j in 1u64..6u64 {
+        let lat = 90.0 - j.to_f64() * 30.0
+        let gy = map_y(lat)
+        s.push("<line x1=\"24\" y1=\"${fmt_f(gy, 1u8)}\" x2=\"496\" y2=\"${fmt_f(gy, 1u8)}\"/>")
+    }
+    s.push("</g>")
+
+    // Equator and prime meridian emphasis
+    s.push("<g stroke=\"currentColor\" stroke-opacity=\"0.3\" stroke-width=\"1\" stroke-dasharray=\"3 3\">")
+    let eq_y = map_y(0.0)
+    let pm_x = map_x(0.0)
+    s.push("<line x1=\"24\" y1=\"${fmt_f(eq_y, 1u8)}\" x2=\"496\" y2=\"${fmt_f(eq_y, 1u8)}\"/>")
+    s.push("<line x1=\"${fmt_f(pm_x, 1u8)}\" y1=\"16\" x2=\"${fmt_f(pm_x, 1u8)}\" y2=\"228\"/>")
+    s.push("</g>")
+
+    // Axis ticks
+    s.push("<g font-family=\"ui-monospace, Consolas, monospace\" font-size=\"8.5\" fill=\"currentColor\" fill-opacity=\"0.7\">")
+    s.push("<text x=\"24\" y=\"12\" text-anchor=\"start\">-180</text>")
+    s.push("<text x=\"260\" y=\"12\" text-anchor=\"middle\">0</text>")
+    s.push("<text x=\"496\" y=\"12\" text-anchor=\"end\">+180</text>")
+    s.push("<text x=\"20\" y=\"${fmt_f(map_y(60.0) + 3.0, 1u8)}\" text-anchor=\"end\">60</text>")
+    s.push("<text x=\"20\" y=\"${fmt_f(eq_y + 3.0, 1u8)}\" text-anchor=\"end\">0</text>")
+    s.push("<text x=\"20\" y=\"${fmt_f(map_y(-60.0) + 3.0, 1u8)}\" text-anchor=\"end\">-60</text>")
+    s.push("</g>")
+
+    // Ground track segments split across the antimeridian (dateline wrap > 180 deg)
+    let n = track.len()
+    if n > 0u64 {
+        let seg_pts: str = ""
+        for i in 0u64..n {
+            let p = track[i]
+            let px = map_x(p.lon_deg)
+            let py = map_y(p.lat_deg)
+            if i > 0u64 {
+                let dlon = std.f64.abs(p.lon_deg - track[i - 1u64].lon_deg)
+                if dlon > 180.0 {
+                    if !seg_pts.is_empty() {
+                        s.push("<polyline fill=\"none\" stroke=\"#0ea5e9\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" points=\"$seg_pts\"/>")
+                    }
+                    seg_pts = ""
+                }
+            }
+            if !seg_pts.is_empty() { seg_pts.push(" ") }
+            seg_pts.push("${fmt_f(px, 1u8)},${fmt_f(py, 1u8)}")
+        }
+        if !seg_pts.is_empty() {
+            s.push("<polyline fill=\"none\" stroke=\"#0ea5e9\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" points=\"$seg_pts\"/>")
+        }
+
+        // Highlight visible-above-mask samples when observer is present
+        if has_observer {
+            s.push("<g fill=\"#10b981\">")
+            for p in track {
+                if p.visible {
+                    s.push("<circle cx=\"${fmt_f(map_x(p.lon_deg), 1u8)}\" cy=\"${fmt_f(map_y(p.lat_deg), 1u8)}\" r=\"2.6\"/>")
+                }
+            }
+            s.push("</g>")
+        }
+
+        // Current (t = 0 / initial) sub-satellite marker
+        let p0 = track[0u64]
+        let x0 = map_x(p0.lon_deg)
+        let y0 = map_y(p0.lat_deg)
+        s.push("<circle cx=\"${fmt_f(x0, 1u8)}\" cy=\"${fmt_f(y0, 1u8)}\" r=\"5.5\" fill=\"none\" stroke=\"#f59e0b\" stroke-width=\"1.6\"/>")
+        s.push("<circle cx=\"${fmt_f(x0, 1u8)}\" cy=\"${fmt_f(y0, 1u8)}\" r=\"2.8\" fill=\"#f59e0b\"/>")
+    }
+
+    // Observer marker
+    if has_observer {
+        let ox = map_x(obs.lon_deg)
+        let oy = map_y(obs.lat_deg)
+        s.push("<circle cx=\"${fmt_f(ox, 1u8)}\" cy=\"${fmt_f(oy, 1u8)}\" r=\"9\" fill=\"#10b981\" fill-opacity=\"0.16\" stroke=\"#10b981\" stroke-width=\"1\" stroke-dasharray=\"2 2\"/>")
+        s.push("<circle cx=\"${fmt_f(ox, 1u8)}\" cy=\"${fmt_f(oy, 1u8)}\" r=\"3.2\" fill=\"#10b981\" stroke=\"#ffffff\" stroke-width=\"0.9\"/>")
+    }
+
+    // Footer legend
+    s.push("<g font-family=\"ui-monospace, Consolas, monospace\" font-size=\"9\" fill=\"currentColor\" fill-opacity=\"0.85\">")
+    s.push("<circle cx=\"30\" cy=\"246\" r=\"3\" fill=\"#f59e0b\"/>")
+    s.push("<text x=\"37\" y=\"249\">sub-sat (t=0)</text>")
+    s.push("<line x1=\"122\" y1=\"246\" x2=\"138\" y2=\"246\" stroke=\"#0ea5e9\" stroke-width=\"2\"/>")
+    s.push("<text x=\"143\" y=\"249\">track (Kepler+J2)</text>")
+    if has_observer {
+        s.push("<circle cx=\"256\" cy=\"246\" r=\"3\" fill=\"#10b981\"/>")
+        s.push("<text x=\"263\" y=\"249\">observer / visible (&gt;=${fmt_f(obs.mask_deg, 1u8)} deg)</text>")
+    }
+    s.push("</g>")
+    s.push("</svg>")
+    s
+}

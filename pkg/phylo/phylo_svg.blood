@@ -1,0 +1,219 @@
+namespace blood_phylo
+
+priv fn escape_xml(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        match b {
+            38u8 => buf.push_str("&amp;")
+            60u8 => buf.push_str("&lt;")
+            62u8 => buf.push_str("&gt;")
+            34u8 => buf.push_str("&quot;")
+            39u8 => buf.push_str("&#39;")
+            _ => {
+                if b >= 0x20u8 && b != 0x7Fu8 {
+                    buf.push_byte(b)
+                }
+            }
+        }
+    }
+    buf.to_str() catch {
+        std.Malformed { .. } => {
+            let safe: str = ""
+            for i in 0u64..s.len() {
+                let b = s.byte(i)
+                match b {
+                    38u8 => safe.push("&amp;")
+                    60u8 => safe.push("&lt;")
+                    62u8 => safe.push("&gt;")
+                    34u8 => safe.push("&quot;")
+                    39u8 => safe.push("&#39;")
+                    _ => {
+                        if b >= 0x20u8 && b < 0x7Fu8 {
+                            std.text.push_byte(mut safe, b)
+                        }
+                    }
+                }
+            }
+            safe
+        }
+    }
+}
+
+priv fn fmt_f(x: f64, dec: u8) -> str {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, dec)
+    s
+}
+
+priv fn collect_leaves_order(tree: PhyloTree, u: u64, mut out: Vec<u64>) {
+    let node = tree.nodes[u]
+    if node.is_leaf {
+        out.push(u)
+        return
+    }
+    for ch in node.children {
+        collect_leaves_order(tree, ch, mut out)
+    }
+}
+
+priv fn has_any_positive_length(tree: PhyloTree) -> bool {
+    for i in 0u64..tree.nodes.len() {
+        if i != tree.root && tree.nodes[i].has_length && tree.nodes[i].length > 0.0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn compute_depths(tree: PhyloTree, u: u64, cur_d: f64, use_lengths: bool, mut depths: Vec<f64>) {
+    depths[u] = cur_d
+    for ch in tree.nodes[u].children {
+        let step = if use_lengths { tree.nodes[ch].length } else { 1.0 }
+        compute_depths(tree, ch, cur_d + step, use_lengths, mut depths)
+    }
+}
+
+priv fn assign_y(tree: PhyloTree, u: u64, mut ys: Vec<f64>) -> f64 {
+    let node = tree.nodes[u]
+    if node.is_leaf || node.children.is_empty() {
+        return ys[u]
+    }
+    let sum: f64 = 0.0
+    for ch in node.children {
+        sum += assign_y(tree, ch, mut ys)
+    }
+    let mean = sum / node.children.len().to_f64()
+    ys[u] = mean
+    mean
+}
+
+/// Render a CSP-safe pure-Blood SVG rectangular phylogram (`520x260` viewBox, zero inline `style=`).
+pub fn render_phylogram_svg(tree: PhyloTree) -> str {
+    let n = tree.nodes.len()
+    if n == 0u64 {
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 520 260\" role=\"img\" aria-label=\"Empty phylogeny\"></svg>"
+    }
+    let leaves: Vec<u64> = []
+    collect_leaves_order(tree, tree.root, mut leaves)
+    let lc = leaves.len()
+    if lc == 0u64 {
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 520 260\" role=\"img\" aria-label=\"Empty phylogeny\"></svg>"
+    }
+
+    let use_lengths = has_any_positive_length(tree)
+    let depths: Vec<f64> = Vec.filled(n, 0.0)
+    compute_depths(tree, tree.root, 0.0, use_lengths, mut depths)
+    let max_d: f64 = 0.0
+    for d in depths {
+        if d > max_d { max_d = d }
+    }
+    if max_d <= 0.0 { max_d = 1.0 }
+
+    let pad_left: f64 = 24.0
+    let tip_x_max: f64 = 382.0
+    let label_x: f64 = 394.0
+    let pad_top: f64 = 24.0
+    let pad_bot: f64 = 42.0
+    let span_x = tip_x_max - pad_left
+    let span_y = 260.0 - pad_top - pad_bot
+
+    let ys: Vec<f64> = Vec.filled(n, pad_top + span_y * 0.5)
+    if lc == 1u64 {
+        ys[leaves[0u64]] = pad_top + span_y * 0.5
+    } else {
+        let denom = (lc - 1u64).to_f64()
+        for idx in 0u64..lc {
+            ys[leaves[idx]] = pad_top + (idx.to_f64() / denom) * span_y
+        }
+    }
+    let _ = assign_y(tree, tree.root, mut ys)
+
+    let xs: Vec<f64> = Vec.filled(n, pad_left)
+    for i in 0u64..n {
+        xs[i] = pad_left + (depths[i] / max_d) * span_x
+    }
+
+    let s: str = ""
+    s.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 520 260\" role=\"img\" aria-label=\"Rectangular phylogram with $lc taxa\">")
+    s.push("<rect x=\"0\" y=\"0\" width=\"520\" height=\"260\" fill=\"none\"/>")
+
+    // Subtle vertical gridlines along depth axis
+    s.push("<g stroke=\"currentColor\" stroke-opacity=\"0.12\" stroke-width=\"1\">")
+    for g in 0u64..5u64 {
+        let gx = pad_left + (g.to_f64() / 4.0) * span_x
+        s.push("<line x1=\"${fmt_f(gx, 1u8)}\" y1=\"16\" x2=\"${fmt_f(gx, 1u8)}\" y2=\"226\"/>")
+    }
+    s.push("</g>")
+
+    // Aligned tip guide lines
+    s.push("<g stroke=\"currentColor\" stroke-opacity=\"0.2\" stroke-width=\"1\" stroke-dasharray=\"2 3\">")
+    for leaf_idx in leaves {
+        let lx = xs[leaf_idx]
+        let ly = ys[leaf_idx]
+        if lx < tip_x_max + 4.0 {
+            s.push("<line x1=\"${fmt_f(lx, 1u8)}\" y1=\"${fmt_f(ly, 1u8)}\" x2=\"${fmt_f(label_x - 6.0, 1u8)}\" y2=\"${fmt_f(ly, 1u8)}\"/>")
+        }
+    }
+    s.push("</g>")
+
+    // Tree branches (orthogonal rectangular phylogram)
+    s.push("<g fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\">")
+    for u in 0u64..n {
+        let node = tree.nodes[u]
+        if node.children.is_empty() { continue }
+        let ux = xs[u]
+        let min_y = ys[node.children[0u64]]
+        let max_y = min_y
+        for ch in node.children {
+            let cy = ys[ch]
+            if cy < min_y { min_y = cy }
+            if cy > max_y { max_y = cy }
+            s.push("<line x1=\"${fmt_f(ux, 1u8)}\" y1=\"${fmt_f(cy, 1u8)}\" x2=\"${fmt_f(xs[ch], 1u8)}\" y2=\"${fmt_f(cy, 1u8)}\"/>")
+        }
+        s.push("<line x1=\"${fmt_f(ux, 1u8)}\" y1=\"${fmt_f(min_y, 1u8)}\" x2=\"${fmt_f(ux, 1u8)}\" y2=\"${fmt_f(max_y, 1u8)}\"/>")
+    }
+    s.push("</g>")
+
+    // Internal support badges
+    s.push("<g font-family=\"ui-monospace, Consolas, monospace\" font-size=\"9\" font-weight=\"600\">")
+    for u in 0u64..n {
+        let node = tree.nodes[u]
+        if node.is_leaf { continue }
+        if node.has_support {
+            let bx = xs[u] - 3.0
+            let by = ys[u] - 6.0
+            let txt = fmt_f(node.support, 2u8)
+            s.push("<text x=\"${fmt_f(bx, 1u8)}\" y=\"${fmt_f(by, 1u8)}\" text-anchor=\"end\" fill=\"#0ea5e9\">${escape_xml(txt)}</text>")
+        }
+        s.push("<circle cx=\"${fmt_f(xs[u], 1u8)}\" cy=\"${fmt_f(ys[u], 1u8)}\" r=\"2.4\" fill=\"currentColor\"/>")
+    }
+    s.push("</g>")
+
+    // Leaf markers and aligned tip labels
+    let font_sz = if lc > 16u64 { "9" } else if lc > 10u64 { "10" } else { "11" }
+    s.push("<g font-family=\"ui-monospace, Consolas, monospace\" font-size=\"$font_sz\">")
+    for leaf_idx in leaves {
+        let node = tree.nodes[leaf_idx]
+        let lx = xs[leaf_idx]
+        let ly = ys[leaf_idx]
+        let lbl = if node.label.is_empty() { "tip" } else { node.label }
+        s.push("<circle cx=\"${fmt_f(lx, 1u8)}\" cy=\"${fmt_f(ly, 1u8)}\" r=\"3\" fill=\"#10b981\"/>")
+        s.push("<text x=\"${fmt_f(label_x, 1u8)}\" y=\"${fmt_f(ly, 1u8)}\" dominant-baseline=\"central\" fill=\"currentColor\">${escape_xml(lbl)}</text>")
+    }
+    s.push("</g>")
+
+    // Scale bar
+    let scale_val = if use_lengths { max_d * 0.25 } else { 1.0 }
+    let scale_px = (scale_val / max_d) * span_x
+    let sb_x2 = pad_left + scale_px
+    let sb_label = if use_lengths { "${fmt_f(scale_val, 3u8)} subs/site" } else { "cladogram (unit depth)" }
+    s.push("<g stroke=\"currentColor\" stroke-width=\"1.4\">")
+    s.push("<line x1=\"${fmt_f(pad_left, 1u8)}\" y1=\"242\" x2=\"${fmt_f(sb_x2, 1u8)}\" y2=\"242\"/>")
+    s.push("<line x1=\"${fmt_f(pad_left, 1u8)}\" y1=\"238\" x2=\"${fmt_f(pad_left, 1u8)}\" y2=\"246\"/>")
+    s.push("<line x1=\"${fmt_f(sb_x2, 1u8)}\" y1=\"238\" x2=\"${fmt_f(sb_x2, 1u8)}\" y2=\"246\"/>")
+    s.push("</g>")
+    s.push("<text x=\"${fmt_f(sb_x2 + 8.0, 1u8)}\" y=\"245\" font-family=\"ui-monospace, Consolas, monospace\" font-size=\"10\" fill=\"currentColor\" fill-opacity=\"0.8\">${escape_xml(sb_label)}</text>")
+    s.push("</svg>")
+    s
+}

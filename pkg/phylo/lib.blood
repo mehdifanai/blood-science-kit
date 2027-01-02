@@ -1,0 +1,956 @@
+namespace blood_phylo
+
+pub const VERSION: str = "0.2.0"
+
+@derive(Show, Eq)
+pub enum PhyloError {
+    SyntaxError { detail: str },
+    InvalidInput { detail: str },
+    MismatchError { detail: str },
+}
+
+@derive(Show)
+pub struct PhyloNode {
+    pub label: str,
+    pub length: f64,
+    pub has_length: bool,
+    pub support: f64,
+    pub has_support: bool,
+    pub children: Vec<u64>,
+    pub parent: i64,
+    pub is_leaf: bool,
+}
+
+@derive(Show)
+pub struct PhyloTree {
+    pub nodes: Vec<PhyloNode>,
+    pub root: u64,
+}
+
+@derive(Copy, Show)
+pub struct RfResult {
+    pub rf_distance: u64,
+    pub rf_max: u64,
+    pub rf_norm: f64,
+    pub splits_a: u64,
+    pub splits_b: u64,
+    pub shared_splits: u64,
+}
+
+@derive(Show)
+pub struct TreeStats {
+    pub leaf_count: u64,
+    pub total_branch_length: f64,
+    pub labels: Vec<str>,
+    pub root_to_tip: Vec<f64>,
+    pub is_ultrametric: bool,
+    pub patristic_matrix: Vec<Vec<f64>>,
+}
+
+pub const MAX_TREE_DEPTH: u64 = 128u64
+pub const MAX_TREE_NODES: u64 = 1024u64
+pub const ULTRAMETRIC_TOL: f64 = 1e-4
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8
+}
+
+priv fn skip_ws(s: str, pos_in: u64) -> u64 {
+    let n = s.len()
+    let pos = pos_in
+    while pos < n && is_ws_byte(s.byte(pos)) {
+        pos += 1u64
+    }
+    pos
+}
+
+priv fn is_newick_delim(b: u8) -> bool {
+    b == 40u8 || b == 41u8 || b == 44u8 || b == 58u8 || b == 59u8 || is_ws_byte(b)
+}
+
+priv fn parse_quoted_label(s: str, start: u64) -> (str, u64) fails { PhyloError } {
+    let n = s.len()
+    let pos = start + 1u64
+    let out: str = ""
+    while pos < n {
+        let b = s.byte(pos)
+        if b == 39u8 {
+            if pos + 1u64 < n && s.byte(pos + 1u64) == 39u8 {
+                std.text.push_byte(mut out, 39u8)
+                pos += 2u64
+                continue
+            }
+            return (out, pos + 1u64)
+        }
+        if b < 0x20u8 || b == 0x7Fu8 {
+            fail .SyntaxError { detail: "control character in quoted Newick label" }
+        }
+        if b < 128u8 {
+            std.text.push_byte(mut out, b)
+            pos += 1u64
+        } else {
+            let end = pos + 1u64
+            while end < n && (s.byte(end) & 0xC0u8) == 0x80u8 {
+                end += 1u64
+            }
+            out.push(s[pos..end])
+            pos = end
+        }
+    }
+    fail .SyntaxError { detail: "unterminated single-quoted label in Newick" }
+}
+
+priv fn parse_unquoted_label(s: str, start: u64) -> (str, u64) fails { PhyloError } {
+    let n = s.len()
+    let pos = start
+    while pos < n && !is_newick_delim(s.byte(pos)) {
+        let b = s.byte(pos)
+        if b < 0x20u8 || b == 0x7Fu8 {
+            fail .SyntaxError { detail: "control character in Newick label" }
+        }
+        pos += 1u64
+    }
+    (s[start..pos].clone(), pos)
+}
+
+priv fn parse_branch_length(s: str, colon_pos: u64) -> (f64, u64) fails { PhyloError } {
+    let pos = skip_ws(s, colon_pos + 1u64)
+    let start = pos
+    let n = s.len()
+    while pos < n && s.byte(pos) != 44u8 && s.byte(pos) != 41u8 && s.byte(pos) != 59u8 && s.byte(pos) != 40u8 && !is_ws_byte(s.byte(pos)) {
+        pos += 1u64
+    }
+    if pos == start {
+        fail .SyntaxError { detail: "missing numeric value after ':' in Newick" }
+    }
+    let tok = s[start..pos].trim()
+    let lower = std.text.ascii_lower_str(tok)
+    if lower == "nan" || lower == "inf" || lower == "+inf" || lower == "-inf" || lower == "infinity" || lower == "-infinity" {
+        fail .InvalidInput { detail: "non-finite branch length in Newick: $tok" }
+    }
+    let val = std.num.parse_f64(tok) catch {
+        std.Malformed { .. } => fail .SyntaxError { detail: "invalid branch length in Newick: $tok" }
+    }
+    if !std.f64.is_finite(val) {
+        fail .InvalidInput { detail: "non-finite branch length in Newick: $tok" }
+    }
+    if val < 0.0 {
+        fail .InvalidInput { detail: "negative branch length not allowed: $tok" }
+    }
+    (val, pos)
+}
+
+priv fn try_parse_support(lbl: str) -> Option<f64> {
+    let t = lbl.trim()
+    if t.is_empty() { return .None }
+    let first = t.byte(0u64)
+    if !((first >= 48u8 && first <= 57u8) || first == 46u8) {
+        return .None
+    }
+    let v = std.num.parse_f64(t) catch {
+        std.Malformed { .. } => return .None
+    }
+    if std.f64.is_finite(v) && v >= 0.0 {
+        .Some(v)
+    } else {
+        .None
+    }
+}
+
+priv fn parse_subtree(
+    s: str,
+    pos_in: u64,
+    depth: u64,
+    parent_idx: i64,
+    mut nodes: Vec<PhyloNode>,
+) -> (u64, u64) fails { PhyloError } {
+    if depth > MAX_TREE_DEPTH {
+        fail .SyntaxError { detail: "Newick nesting exceeds maximum depth $MAX_TREE_DEPTH" }
+    }
+    if nodes.len() >= MAX_TREE_NODES {
+        fail .InvalidInput { detail: "Newick tree exceeds maximum nodes $MAX_TREE_NODES" }
+    }
+    let pos = skip_ws(s, pos_in)
+    if pos >= s.len() {
+        fail .SyntaxError { detail: "unexpected end of Newick input" }
+    }
+    let my_idx = nodes.len()
+    nodes.push(PhyloNode {
+        label: "",
+        length: 0.0,
+        has_length: false,
+        support: 0.0,
+        has_support: false,
+        children: [],
+        parent: parent_idx,
+        is_leaf: true,
+    })
+
+    if s.byte(pos) == 40u8 {
+        // Internal node
+        nodes[my_idx].is_leaf = false
+        pos = skip_ws(s, pos + 1u64)
+        if pos >= s.len() {
+            fail .SyntaxError { detail: "unclosed '(' in Newick" }
+        }
+        if s.byte(pos) == 41u8 {
+            fail .SyntaxError { detail: "empty group '()' in Newick" }
+        }
+        while true {
+            let (ch_idx, next_p) = parse_subtree(s, pos, depth + 1u64, my_idx.to_i64(), mut nodes)?
+            nodes[my_idx].children.push(ch_idx)
+            pos = skip_ws(s, next_p)
+            if pos >= s.len() {
+                fail .SyntaxError { detail: "unclosed '(' in Newick" }
+            }
+            let b = s.byte(pos)
+            if b == 44u8 {
+                pos = skip_ws(s, pos + 1u64)
+                if pos >= s.len() || s.byte(pos) == 41u8 || s.byte(pos) == 44u8 {
+                    fail .SyntaxError { detail: "empty sibling after ',' in Newick" }
+                }
+                continue
+            }
+            if b == 41u8 {
+                pos += 1u64
+                break
+            }
+            fail .SyntaxError { detail: "expected ',' or ')' in Newick" }
+        }
+    }
+
+    // Optional label (single-quoted or unquoted)
+    pos = skip_ws(s, pos)
+    if pos < s.len() {
+        let nb = s.byte(pos)
+        if nb == 39u8 {
+            let (lbl, next_p) = parse_quoted_label(s, pos)?
+            nodes[my_idx].label = lbl
+            pos = next_p
+        } else if !is_newick_delim(nb) {
+            let (lbl, next_p) = parse_unquoted_label(s, pos)?
+            nodes[my_idx].label = lbl
+            pos = next_p
+        }
+    }
+    if !nodes[my_idx].is_leaf && !nodes[my_idx].label.is_empty() {
+        if try_parse_support(nodes[my_idx].label) is .Some(sv) {
+            nodes[my_idx].support = sv
+            nodes[my_idx].has_support = true
+        }
+    }
+    if nodes[my_idx].is_leaf && nodes[my_idx].label.is_empty() {
+        fail .SyntaxError { detail: "unnamed leaf taxon in Newick" }
+    }
+
+    // Optional branch length
+    pos = skip_ws(s, pos)
+    if pos < s.len() && s.byte(pos) == 58u8 {
+        let (blen, next_p) = parse_branch_length(s, pos)?
+        nodes[my_idx].length = blen
+        nodes[my_idx].has_length = true
+        pos = next_p
+    }
+    (my_idx, pos)
+}
+
+/// Parse a Newick phylogeny string (trailing ';' optional).
+pub fn parse_newick(raw: str) -> PhyloTree fails { PhyloError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail .InvalidInput { detail: "empty Newick string" }
+    }
+    let nodes: Vec<PhyloNode> = []
+    let (root_idx, next_p) = parse_subtree(s, 0u64, 0u64, -1i64, mut nodes)?
+    let pos = skip_ws(s, next_p)
+    if pos < s.len() {
+        if s.byte(pos) == 59u8 {
+            pos = skip_ws(s, pos + 1u64)
+        } else {
+            fail .SyntaxError { detail: "unexpected trailing token in Newick" }
+        }
+    }
+    if pos < s.len() {
+        fail .SyntaxError { detail: "unexpected characters after ';' in Newick" }
+    }
+    PhyloTree { nodes: nodes, root: root_idx }
+}
+
+priv fn collect_leaves(tree: PhyloTree, u: u64, mut out: Vec<u64>) {
+    if tree.nodes[u].is_leaf {
+        out.push(u)
+        return
+    }
+    for ch in tree.nodes[u].children {
+        collect_leaves(tree, ch, mut out)
+    }
+}
+
+priv fn root_dist(tree: PhyloTree, u: u64) -> f64 {
+    let d: f64 = 0.0
+    let cur = u
+    while tree.nodes[cur].parent >= 0i64 {
+        d += tree.nodes[cur].length
+        cur = tree.nodes[cur].parent.to_u64()
+    }
+    d
+}
+
+priv fn patristic_pair(tree: PhyloTree, a: u64, b: u64) -> f64 {
+    if a == b { return 0.0 }
+    let n = tree.nodes.len()
+    let dist_a: Vec<f64> = Vec.filled(n, -1.0)
+    let cur = a
+    let da: f64 = 0.0
+    dist_a[cur] = 0.0
+    while tree.nodes[cur].parent >= 0i64 {
+        da += tree.nodes[cur].length
+        cur = tree.nodes[cur].parent.to_u64()
+        dist_a[cur] = da
+    }
+    cur = b
+    let db: f64 = 0.0
+    while true {
+        if dist_a[cur] >= 0.0 {
+            return dist_a[cur] + db
+        }
+        if tree.nodes[cur].parent < 0i64 {
+            break
+        }
+        db += tree.nodes[cur].length
+        cur = tree.nodes[cur].parent.to_u64()
+    }
+    da + db
+}
+
+/// Compute leaf count, total branch length, root-to-tip heights, ultrametricity, and patristic matrix.
+pub fn tree_stats(tree: PhyloTree) -> TreeStats {
+    let leaves: Vec<u64> = []
+    collect_leaves(tree, tree.root, mut leaves)
+    let lc = leaves.len()
+    let total_len: f64 = 0.0
+    for i in 0u64..tree.nodes.len() {
+        if i != tree.root {
+            total_len += tree.nodes[i].length
+        }
+    }
+    let labels: Vec<str> = []
+    let heights: Vec<f64> = []
+    let min_h: f64 = 0.0
+    let max_h: f64 = 0.0
+    for i in 0u64..lc {
+        let li = leaves[i]
+        labels.push(tree.nodes[li].label.clone())
+        let h = root_dist(tree, li)
+        heights.push(h)
+        if i == 0u64 {
+            min_h = h
+            max_h = h
+        } else {
+            if h < min_h { min_h = h }
+            if h > max_h { max_h = h }
+        }
+    }
+    let is_ultra = if lc <= 1u64 { true } else { (max_h - min_h) <= ULTRAMETRIC_TOL }
+    let mat: Vec<Vec<f64>> = []
+    for i in 0u64..lc {
+        let row: Vec<f64> = []
+        for j in 0u64..lc {
+            row.push(patristic_pair(tree, leaves[i], leaves[j]))
+        }
+        mat.push(row)
+    }
+    TreeStats {
+        leaf_count: lc,
+        total_branch_length: total_len,
+        labels: labels,
+        root_to_tip: heights,
+        is_ultrametric: is_ultra,
+        patristic_matrix: mat,
+    }
+}
+
+priv fn sort_strings(mut xs: Vec<str>) {
+    let n = xs.len()
+    for i in 0u64..n {
+        let min_i = i
+        for j in (i + 1u64)..n {
+            if xs[j] < xs[min_i] {
+                min_i = j
+            }
+        }
+        if min_i != i {
+            let tmp = xs[i].clone()
+            xs[i] = xs[min_i].clone()
+            xs[min_i] = tmp
+        }
+    }
+}
+
+priv fn find_taxon_idx(taxa: [str], name: str) -> i64 {
+    for i in 0u64..taxa.len() {
+        if taxa[i] == name { return i.to_i64() }
+    }
+    -1i64
+}
+
+priv fn vec_contains_str(xs: [str], target: str) -> bool {
+    for x in xs {
+        if x == target { return true }
+    }
+    false
+}
+
+priv fn canonical_split_str(mask: [u8]) -> Option<str> {
+    let n = mask.len()
+    if n < 4u64 { return .None }
+    let ones: u64 = 0u64
+    for b in mask {
+        if b == 1u8 { ones += 1u64 }
+    }
+    if ones <= 1u64 || ones >= (n - 1u64) {
+        return .None
+    }
+    let flip = mask[0u64] == 1u8
+    let s: str = ""
+    for b in mask {
+        let bit = if flip { 1u8 - b } else { b }
+        std.text.push_byte(mut s, if bit == 1u8 { 49u8 } else { 48u8 })
+    }
+    .Some(s)
+}
+
+priv fn collect_splits_dfs(
+    tree: PhyloTree,
+    u: u64,
+    taxa: [str],
+    mut splits: Vec<str>,
+) -> Vec<u8> {
+    let n_tax = taxa.len()
+    let mask: Vec<u8> = Vec.filled(n_tax, 0u8)
+    let node = tree.nodes[u]
+    if node.is_leaf {
+        let idx = find_taxon_idx(taxa, node.label)
+        if idx >= 0i64 {
+            mask[idx.to_u64()] = 1u8
+        }
+        return mask
+    }
+    for ch in node.children {
+        let ch_mask = collect_splits_dfs(tree, ch, taxa, mut splits)
+        for k in 0u64..n_tax {
+            if ch_mask[k] == 1u8 {
+                mask[k] = 1u8
+            }
+        }
+    }
+    if u != tree.root {
+        if canonical_split_str(mask.view_of()) is .Some(key) {
+            if !vec_contains_str(splits.view_of(), key) {
+                splits.push(key)
+            }
+        }
+    }
+    mask
+}
+
+/// Exact unrooted Robinson-Foulds distance between two Newick trees with identical leaf taxon sets.
+pub fn robinson_foulds(a: PhyloTree, b: PhyloTree) -> RfResult fails { PhyloError } {
+    let la_idx: Vec<u64> = []
+    let lb_idx: Vec<u64> = []
+    collect_leaves(a, a.root, mut la_idx)
+    collect_leaves(b, b.root, mut lb_idx)
+    let taxa_a: Vec<str> = []
+    let taxa_b: Vec<str> = []
+    for li in la_idx {
+        let nm = a.nodes[li].label.clone()
+        if vec_contains_str(taxa_a.view_of(), nm) {
+            fail .InvalidInput { detail: "duplicate leaf taxon '$nm' in primary tree" }
+        }
+        taxa_a.push(nm)
+    }
+    for li in lb_idx {
+        let nm = b.nodes[li].label.clone()
+        if vec_contains_str(taxa_b.view_of(), nm) {
+            fail .InvalidInput { detail: "duplicate leaf taxon '$nm' in comparison tree" }
+        }
+        taxa_b.push(nm)
+    }
+    if taxa_a.len() != taxa_b.len() {
+        fail .MismatchError { detail: "taxon set sizes differ (${taxa_a.len()} vs ${taxa_b.len()})" }
+    }
+    sort_strings(mut taxa_a)
+    sort_strings(mut taxa_b)
+    for i in 0u64..taxa_a.len() {
+        if taxa_a[i] != taxa_b[i] {
+            fail .MismatchError { detail: "taxon sets do not match ('${taxa_a[i]}' vs '${taxa_b[i]}')" }
+        }
+    }
+
+    let sa: Vec<str> = []
+    let sb: Vec<str> = []
+    let _ = collect_splits_dfs(a, a.root, taxa_a.view_of(), mut sa)
+    let _ = collect_splits_dfs(b, b.root, taxa_a.view_of(), mut sb)
+
+    let shared: u64 = 0u64
+    for s in sa {
+        if vec_contains_str(sb.view_of(), s) {
+            shared += 1u64
+        }
+    }
+    let rf = (sa.len() - shared) + (sb.len() - shared)
+    let rf_max = sa.len() + sb.len()
+    let rf_norm = if rf_max > 0u64 { rf.to_f64() / rf_max.to_f64() } else { 0.0 }
+    RfResult {
+        rf_distance: rf,
+        rf_max: rf_max,
+        rf_norm: rf_norm,
+        splits_a: sa.len(),
+        splits_b: sb.len(),
+        shared_splits: shared,
+    }
+}
+
+priv fn fmt_newick_label(lbl: str) -> str {
+    let needs_quote = for i in 0u64..lbl.len() {
+        let b = lbl.byte(i)
+        if is_newick_delim(b) || b == 39u8 {
+            break true
+        }
+    } else {
+        false
+    }
+    if !needs_quote { return lbl.clone() }
+    let out = "'"
+    for i in 0u64..lbl.len() {
+        let b = lbl.byte(i)
+        if b == 39u8 {
+            out.push("''")
+        } else if b < 128u8 {
+            std.text.push_byte(mut out, b)
+        }
+    }
+    out.push("'")
+    out
+}
+
+priv fn write_newick_node(tree: PhyloTree, u: u64, mut out: str) {
+    let node = tree.nodes[u]
+    if !node.is_leaf {
+        out.push("(")
+        for idx in 0u64..node.children.len() {
+            if idx > 0u64 { out.push(",") }
+            write_newick_node(tree, node.children[idx], mut out)
+        }
+        out.push(")")
+    }
+    if !node.label.is_empty() {
+        out.push(fmt_newick_label(node.label))
+    }
+    if node.has_length && u != tree.root {
+        out.push(":")
+        let ls: str = ""
+        std.text.push_f64_trimmed(mut ls, node.length, 5u8)
+        out.push(ls)
+    }
+}
+
+/// Serialize a `PhyloTree` back to canonical Newick format with trailing ';'.
+pub fn to_newick(tree: PhyloTree) -> str {
+    let out: str = ""
+    write_newick_node(tree, tree.root, mut out)
+    out.push(";")
+    out
+}
+
+/// Infer an ultrametric UPGMA tree from >= 3 FASTA records via pairwise alignment distances.
+pub fn upgma_from_fasta(records: [FastaRecord]) -> PhyloTree fails { PhyloError } {
+    let k = records.len()
+    if k < 3u64 {
+        fail .InvalidInput { detail: "UPGMA requires at least 3 FASTA sequences" }
+    }
+    if k > 32u64 {
+        fail .InvalidInput { detail: "UPGMA capped at 32 FASTA sequences" }
+    }
+    // Detect global sequence kind
+    let kind = SeqKind.Dna
+    for i in 0u64..k {
+        let dk = detect_seq_kind(records[i].seq, records[i].seq)
+        if dk == .Protein {
+            kind = .Protein
+            break
+        }
+        if dk == .Rna {
+            kind = .Rna
+        }
+    }
+    let gap_open: i64 = if kind == .Protein { -10i64 } else { -4i64 }
+    let gap_extend: i64 = -1i64
+
+    let dists: Vec<f64> = Vec.filled(k * k, 0.0)
+    for i in 0u64..k {
+        for j in (i + 1u64)..k {
+            let res = align_sequences(records[i].seq, records[j].seq, .Global, kind, gap_open, gap_extend)?
+            let p_diff = 1.0 - (res.identity_pct / 100.0)
+            let d = if (kind == .Dna || kind == .Rna) && p_diff < 0.70 {
+                let arg = 1.0 - (4.0 / 3.0) * p_diff
+                if arg > 0.01 {
+                    let jc = -0.75 * std.f64.ln(arg)
+                    if std.f64.is_finite(jc) && jc >= 0.0 { jc } else { p_diff }
+                } else {
+                    p_diff
+                }
+            } else {
+                p_diff
+            }
+            dists[i * k + j] = d
+            dists[j * k + i] = d
+        }
+    }
+    upgma_from_matrix(records, dists, k)
+}
+
+priv fn upgma_from_matrix(records: [FastaRecord], dists_in: Vec<f64>, k: u64) -> PhyloTree {
+    let nodes: Vec<PhyloNode> = []
+    let active: Vec<bool> = Vec.filled(2u64 * k, false)
+    let size: Vec<u64> = Vec.filled(2u64 * k, 1u64)
+    let height: Vec<f64> = Vec.filled(2u64 * k, 0.0)
+    let mat_dim = 2u64 * k
+    let mat: Vec<f64> = Vec.filled(mat_dim * mat_dim, 0.0)
+
+    for i in 0u64..k {
+        let lbl = if records[i].id.is_empty() { "seq_${i + 1u64}" } else { records[i].id.clone() }
+        nodes.push(PhyloNode {
+            label: lbl,
+            length: 0.0,
+            has_length: true,
+            support: 0.0,
+            has_support: false,
+            children: [],
+            parent: -1i64,
+            is_leaf: true,
+        })
+        active[i] = true
+        for j in 0u64..k {
+            mat[i * mat_dim + j] = dists_in[i * k + j]
+        }
+    }
+
+    let next_id = k
+    let alive = k
+    while alive > 1u64 {
+        let best_i: u64 = 0u64
+        let best_j: u64 = 0u64
+        let best_d: f64 = 1e30
+        let found = false
+        for i in 0u64..next_id {
+            if !active[i] { continue }
+            for j in (i + 1u64)..next_id {
+                if !active[j] { continue }
+                let d = mat[i * mat_dim + j]
+                if !found || d < best_d {
+                    best_d = d
+                    best_i = i
+                    best_j = j
+                    found = true
+                }
+            }
+        }
+        let max_ch_h = std.f64.max(height[best_i], height[best_j])
+        let new_h = std.f64.max(best_d * 0.5, max_ch_h)
+        let li = new_h - height[best_i]
+        let lj = new_h - height[best_j]
+        nodes[best_i].length = li
+        nodes[best_i].has_length = true
+        nodes[best_i].parent = next_id.to_i64()
+        nodes[best_j].length = lj
+        nodes[best_j].has_length = true
+        nodes[best_j].parent = next_id.to_i64()
+
+        nodes.push(PhyloNode {
+            label: "",
+            length: 0.0,
+            has_length: false,
+            support: 0.0,
+            has_support: false,
+            children: [best_i, best_j],
+            parent: -1i64,
+            is_leaf: false,
+        })
+        height[next_id] = new_h
+        size[next_id] = size[best_i] + size[best_j]
+        active[next_id] = true
+        active[best_i] = false
+        active[best_j] = false
+
+        let si = size[best_i].to_f64()
+        let sj = size[best_j].to_f64()
+        let s_tot = si + sj
+        for t in 0u64..next_id {
+            if !active[t] { continue }
+            let nd = (mat[best_i * mat_dim + t] * si + mat[best_j * mat_dim + t] * sj) / s_tot
+            mat[next_id * mat_dim + t] = nd
+            mat[t * mat_dim + next_id] = nd
+        }
+        next_id += 1u64
+        alive -= 1u64
+    }
+    PhyloTree { nodes: nodes, root: next_id - 1u64 }
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn push_f64(mut out: std.bytes.Bytes, x: f64, dec: u8) {
+    if !std.f64.is_finite(x) {
+        out.push_str("null")
+        return
+    }
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, dec)
+    out.push_str(s)
+}
+
+priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+priv fn write_tree_fields(mut out: std.bytes.Bytes, tree: PhyloTree, emit_newick: bool) {
+    let st = tree_stats(tree)
+    if emit_newick {
+        out.push_str(",\"newick\":")
+        std.json.push_str(mut out, to_newick(tree))
+    }
+    out.push_str(",\"leaf_count\":")
+    out.push_u64(st.leaf_count)
+    out.push_str(",\"total_branch_length\":")
+    push_f64(mut out, st.total_branch_length, 6u8)
+    out.push_str(",\"is_ultrametric\":")
+    out.push_str(if st.is_ultrametric { "true" } else { "false" })
+    out.push_str(",\"labels\":[")
+    for i in 0u64..st.labels.len() {
+        if i > 0u64 { out.push_str(",") }
+        std.json.push_str(mut out, st.labels[i])
+    }
+    out.push_str("],\"root_to_tip\":[")
+    for i in 0u64..st.root_to_tip.len() {
+        if i > 0u64 { out.push_str(",") }
+        push_f64(mut out, st.root_to_tip[i], 6u8)
+    }
+    out.push_str("],\"patristic_matrix\":[")
+    for i in 0u64..st.patristic_matrix.len() {
+        if i > 0u64 { out.push_str(",") }
+        out.push_str("[")
+        let row = st.patristic_matrix[i]
+        for j in 0u64..row.len() {
+            if j > 0u64 { out.push_str(",") }
+            push_f64(mut out, row[j], 6u8)
+        }
+        out.push_str("]")
+    }
+    out.push_str("],\"svg\":")
+    std.json.push_str(mut out, render_phylogram_svg(tree))
+}
+
+priv fn parse_mode(s: str) -> AlignMode fails { PhyloError } {
+    match std.text.ascii_lower_str(s.trim()) {
+        "global" | "nw" | "needleman-wunsch" => .Global
+        "local" | "sw" | "smith-waterman" => .Local
+        _ => fail .InvalidInput { detail: "unknown alignment mode '$s' (expected 'global' or 'local')" }
+    }
+}
+
+priv fn parse_seq_kind(s: str) -> SeqKind fails { PhyloError } {
+    match std.text.ascii_lower_str(s.trim()) {
+        "dna" | "nt" | "nucleotide" => .Dna
+        "rna" => .Rna
+        "protein" | "aa" => .Protein
+        _ => fail .InvalidInput { detail: "unknown seq_type '$s' (expected 'dna', 'rna', or 'protein')" }
+    }
+}
+
+priv fn write_align_fields(mut out: std.bytes.Bytes, res: AlignResult) {
+    let mode_s = match res.mode { .Global => "global", .Local => "local" }
+    let kind_s = match res.seq_kind { .Dna => "dna", .Rna => "rna", .Protein => "protein" }
+    out.push_str(",\"mode\":")
+    std.json.push_str(mut out, mode_s)
+    out.push_str(",\"seq_type\":")
+    std.json.push_str(mut out, kind_s)
+    out.push_str(",\"score\":")
+    out.push_i64(res.score)
+    out.push_str(",\"aligned_a\":")
+    std.json.push_str(mut out, res.aligned_a)
+    out.push_str(",\"aligned_b\":")
+    std.json.push_str(mut out, res.aligned_b)
+    out.push_str(",\"cigar\":")
+    std.json.push_str(mut out, res.cigar)
+    out.push_str(",\"identity_pct\":")
+    push_f64(mut out, res.identity_pct, 2u8)
+    out.push_str(",\"matches\":")
+    out.push_u64(res.matches)
+    out.push_str(",\"gaps\":")
+    out.push_u64(res.gaps)
+    out.push_str(",\"aligned_len\":")
+    out.push_u64(res.aligned_len)
+}
+
+priv fn phylo_err_msg(e: PhyloError) -> str {
+    match e {
+        .SyntaxError { detail } => detail.clone()
+        .InvalidInput { detail } => detail.clone()
+        .MismatchError { detail } => detail.clone()
+    }
+}
+
+/// Analyze Newick phylogenies, Robinson-Foulds distances, UPGMA trees, or pairwise sequence alignments.
+pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let op_opt = c.opt_str("op") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let newick_opt = c.opt_str("newick") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid 'newick' field"); return }
+    }
+    let cmp_opt = c.opt_str("compare_newick") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid 'compare_newick' field"); return }
+    }
+    let fasta_opt = c.opt_str("fasta") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid 'fasta' field"); return }
+    }
+    let seq_a_opt = c.opt_str("seq_a") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid 'seq_a' field"); return }
+    }
+    let seq_b_opt = c.opt_str("seq_b") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid 'seq_b' field"); return }
+    }
+
+    let op = if op_opt is .Some(o) { std.text.ascii_lower_str(o.trim()) } else { "" }
+
+    // 1. Explicit pairwise alignment or seq_a/seq_b input
+    if op == "align" || (op.is_empty() && seq_a_opt is .Some(_) && seq_b_opt is .Some(_)) {
+        let sa: str = ""
+        let sb: str = ""
+        if seq_a_opt is .Some(a) && seq_b_opt is .Some(b) {
+            sa = a
+            sb = b
+        } else if fasta_opt is .Some(fa) {
+            let recs = parse_fasta(fa) catch {
+                e => { write_err(mut out, phylo_err_msg(e)); return }
+            }
+            if recs.len() < 2u64 {
+                write_err(mut out, "alignment requires at least 2 FASTA sequences")
+                return
+            }
+            sa = recs[0u64].seq.clone()
+            sb = recs[1u64].seq.clone()
+        } else {
+            write_err(mut out, "alignment requires 'seq_a' and 'seq_b' (or FASTA with >= 2 sequences)")
+            return
+        }
+        let mode_s = c.str_or("mode", "global") catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'mode' field"); return } }
+        let mode = parse_mode(mode_s) catch { e => { write_err(mut out, phylo_err_msg(e)); return } }
+        let kind_opt = c.opt_str("seq_type") catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'seq_type' field"); return } }
+        let kind = if kind_opt is .Some(ks) {
+            parse_seq_kind(ks) catch { e => { write_err(mut out, phylo_err_msg(e)); return } }
+        } else {
+            detect_seq_kind(sa, sb)
+        }
+        let def_open: f64 = if kind == .Protein { -10.0 } else { -4.0 }
+        let go_f = c.f64_or("gap_open", def_open) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'gap_open' field"); return } }
+        let ge_f = c.f64_or("gap_extend", -1.0) catch { std.json.Bad { .. } => { write_err(mut out, "invalid 'gap_extend' field"); return } }
+        if !std.f64.is_finite(go_f) || !std.f64.is_finite(ge_f) {
+            write_err(mut out, "gap penalties must be finite")
+            return
+        }
+        if go_f < -10000.0 || go_f > 0.0 || ge_f < -10000.0 || ge_f > 0.0 {
+            write_err(mut out, "gap penalties must be in [-10000, 0]")
+            return
+        }
+        let res = align_sequences(sa, sb, mode, kind, go_f.to_i64(), ge_f.to_i64()) catch {
+            e => { write_err(mut out, phylo_err_msg(e)); return }
+        }
+        out.push_str("{\"ok\":true,\"op\":\"align\"")
+        write_align_fields(mut out, res)
+        out.push_str("}")
+        return
+    }
+
+    // 2. Explicit UPGMA or multi-FASTA (>= 3) without Newick
+    if op == "upgma" || (newick_opt is .None && fasta_opt is .Some(_)) {
+        let .Some(fa) = fasta_opt else {
+            write_err(mut out, "UPGMA requires 'fasta' with >= 3 sequences")
+            return
+        }
+        let recs = parse_fasta(fa) catch {
+            e => { write_err(mut out, phylo_err_msg(e)); return }
+        }
+        if recs.len() == 2u64 && op != "upgma" {
+            let mode_s = c.str_or("mode", "global") catch { std.json.Bad { .. } => "global" }
+            let mode = parse_mode(mode_s) catch { e => { write_err(mut out, phylo_err_msg(e)); return } }
+            let kind = detect_seq_kind(recs[0u64].seq, recs[1u64].seq)
+            let def_open: i64 = if kind == .Protein { -10i64 } else { -4i64 }
+            let res = align_sequences(recs[0u64].seq, recs[1u64].seq, mode, kind, def_open, -1i64) catch {
+                e => { write_err(mut out, phylo_err_msg(e)); return }
+            }
+            out.push_str("{\"ok\":true,\"op\":\"align\"")
+            write_align_fields(mut out, res)
+            out.push_str("}")
+            return
+        }
+        let tree = upgma_from_fasta(recs.view_of()) catch {
+            e => { write_err(mut out, phylo_err_msg(e)); return }
+        }
+        out.push_str("{\"ok\":true,\"op\":\"upgma\"")
+        write_tree_fields(mut out, tree, true)
+        out.push_str("}")
+        return
+    }
+
+    // 3. Newick analysis (and optional Robinson-Foulds comparison)
+    if newick_opt is .Some(nwk) {
+        let tree = parse_newick(nwk) catch {
+            e => { write_err(mut out, phylo_err_msg(e)); return }
+        }
+        let rf_opt: Option<RfResult> = .None
+        if cmp_opt is .Some(cmp_nwk) {
+            let tree_b = parse_newick(cmp_nwk) catch {
+                e => { write_err(mut out, "compare_newick error: ${phylo_err_msg(e)}"); return }
+            }
+            let rf = robinson_foulds(tree, tree_b) catch {
+                e => { write_err(mut out, phylo_err_msg(e)); return }
+            }
+            rf_opt = .Some(rf)
+        } else if op == "rf" {
+            write_err(mut out, "RF distance requires 'compare_newick'")
+            return
+        }
+        out.push_str("{\"ok\":true,\"op\":")
+        std.json.push_str(mut out, if rf_opt is .Some(_) { "rf" } else { "newick" })
+        write_tree_fields(mut out, tree, false)
+        if rf_opt is .Some(rf) {
+            out.push_str(",\"rf_distance\":")
+            out.push_u64(rf.rf_distance)
+            out.push_str(",\"rf_max\":")
+            out.push_u64(rf.rf_max)
+            out.push_str(",\"rf_norm\":")
+            push_f64(mut out, rf.rf_norm, 4u8)
+            out.push_str(",\"shared_splits\":")
+            out.push_u64(rf.shared_splits)
+        }
+        out.push_str("}")
+        return
+    }
+
+    write_err(mut out, "missing 'newick', 'fasta', or 'seq_a'/'seq_b' input")
+}
+
+pub fn analyze_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    analyze_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

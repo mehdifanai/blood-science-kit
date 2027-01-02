@@ -1,0 +1,491 @@
+namespace blood_phylo
+
+@derive(Copy, Show, Eq)
+pub enum AlignMode {
+    Global,
+    Local,
+}
+
+@derive(Copy, Show, Eq)
+pub enum SeqKind {
+    Dna,
+    Rna,
+    Protein,
+}
+
+@derive(Show, Eq)
+pub struct FastaRecord {
+    pub header: str,
+    pub id: str,
+    pub seq: str,
+}
+
+@derive(Show)
+pub struct AlignResult {
+    pub mode: AlignMode,
+    pub seq_kind: SeqKind,
+    pub score: i64,
+    pub aligned_a: str,
+    pub aligned_b: str,
+    pub cigar: str,
+    pub identity_pct: f64,
+    pub matches: u64,
+    pub gaps: u64,
+    pub aligned_len: u64,
+}
+
+pub const MAX_SEQ_LEN: u64 = 512u64
+pub const MAX_FASTA_RECORDS: u64 = 64u64
+priv const NEG_INF: i64 = -1000000000i64
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8
+}
+
+/// Detect sequence kind (DNA, RNA, or Protein) from uppercase ASCII sequence bytes.
+pub fn detect_seq_kind(seq_a: str, seq_b: str) -> SeqKind {
+    let has_u = false
+    for side in 0u64..2u64 {
+        let s = if side == 0u64 { seq_a } else { seq_b }
+        for i in 0u64..s.len() {
+            let c = std.text.ascii_upper(s.byte(i))
+            match c {
+                68u8 | 69u8 | 70u8 | 72u8 | 73u8 | 75u8 | 76u8 | 77u8 | 80u8 | 81u8 | 82u8 | 86u8 | 87u8 | 89u8 => {
+                    return .Protein
+                }
+                85u8 => { has_u = true }
+                _ => {}
+            }
+        }
+    }
+    if has_u { .Rna } else { .Dna }
+}
+
+priv fn aa_index(b: u8) -> i64 {
+    match std.text.ascii_upper(b) {
+        65u8 => 0i64   // A
+        82u8 => 1i64   // R
+        78u8 => 2i64   // N
+        68u8 => 3i64   // D
+        67u8 => 4i64   // C
+        81u8 => 5i64   // Q
+        69u8 => 6i64   // E
+        71u8 => 7i64   // G
+        72u8 => 8i64   // H
+        73u8 => 9i64   // I
+        76u8 => 10i64  // L
+        75u8 => 11i64  // K
+        77u8 => 12i64  // M
+        70u8 => 13i64  // F
+        80u8 => 14i64  // P
+        83u8 => 15i64  // S
+        84u8 => 16i64  // T
+        87u8 => 17i64  // W
+        89u8 => 18i64  // Y
+        86u8 => 19i64  // V
+        _ => -1i64
+    }
+}
+
+/// Embedded NCBI BLOSUM62 substitution matrix over the 20 standard amino acids
+/// ordered A,R,N,D,C,Q,E,G,H,I,L,K,M,F,P,S,T,W,Y,V.
+priv fn blosum62_score(a: u8, b: u8) -> i64 {
+    let ua = std.text.ascii_upper(a)
+    let ub = std.text.ascii_upper(b)
+    if ua == 42u8 && ub == 42u8 { return 1i64 }
+    if ua == 42u8 || ub == 42u8 { return -4i64 }
+    let ia = aa_index(ua)
+    let ib = aa_index(ub)
+    if ia < 0i64 || ib < 0i64 {
+        return if ua == ub { 0i64 } else { -1i64 }
+    }
+    let mat: [i64; 400] = [
+        // A   R   N   D   C   Q   E   G   H   I   L   K   M   F   P   S   T   W   Y   V
+           4, -1, -2, -2,  0, -1, -1,  0, -2, -1, -1, -1, -1, -2, -1,  1,  0, -3, -2,  0, // A
+          -1,  5,  0, -2, -3,  1,  0, -2,  0, -3, -2,  2, -1, -3, -2, -1, -1, -3, -2, -3, // R
+          -2,  0,  6,  1, -3,  0,  0,  0,  1, -3, -3,  0, -2, -3, -2,  1,  0, -4, -2, -3, // N
+          -2, -2,  1,  6, -3,  0,  2, -1, -1, -3, -4, -1, -3, -3, -1,  0, -1, -4, -3, -3, // D
+           0, -3, -3, -3,  9, -3, -4, -3, -3, -1, -1, -3, -1, -2, -3, -1, -1, -2, -2, -1, // C
+          -1,  1,  0,  0, -3,  5,  2, -2,  0, -3, -2,  1,  0, -3, -1,  0, -1, -2, -1, -2, // Q
+          -1,  0,  0,  2, -4,  2,  5, -2,  0, -3, -3,  1, -2, -3, -1,  0, -1, -3, -2, -2, // E
+           0, -2,  0, -1, -3, -2, -2,  6, -2, -4, -4, -2, -3, -3, -2,  0, -2, -2, -3, -3, // G
+          -2,  0,  1, -1, -3,  0,  0, -2,  8, -3, -3, -1, -2, -1, -2, -1, -2, -2,  2, -3, // H
+          -1, -3, -3, -3, -1, -3, -3, -4, -3,  4,  2, -3,  1,  0, -3, -2, -1, -3, -1,  3, // I
+          -1, -2, -3, -4, -1, -2, -3, -4, -3,  2,  4, -2,  2,  0, -3, -2, -1, -2, -1,  1, // L
+          -1,  2,  0, -1, -3,  1,  1, -2, -1, -3, -2,  5, -1, -3, -1,  0, -1, -3, -2, -2, // K
+          -1, -1, -2, -3, -1,  0, -2, -3, -2,  1,  2, -1,  5,  0, -2, -1, -1, -1, -1,  1, // M
+          -2, -3, -3, -3, -2, -3, -3, -3, -1,  0,  0, -3,  0,  6, -4, -2, -2,  1,  3, -1, // F
+          -1, -2, -2, -1, -3, -1, -1, -2, -2, -3, -3, -1, -2, -4,  7, -1, -1, -4, -3, -2, // P
+           1, -1,  1,  0, -1,  0,  0,  0, -1, -2, -2,  0, -1, -2, -1,  4,  1, -3, -2, -2, // S
+           0, -1,  0, -1, -1, -1, -1, -2, -2, -1, -1, -1, -1, -2, -1,  1,  5, -2, -2,  0, // T
+          -3, -3, -4, -4, -2, -2, -3, -2, -2, -3, -2, -3, -1,  1, -4, -3, -2, 11,  2, -3, // W
+          -2, -2, -2, -3, -2, -1, -2, -3,  2, -1, -1, -2, -1,  3, -3, -2, -2,  2,  7, -1, // Y
+           0, -3, -3, -3, -1, -2, -2, -3, -3,  3,  1, -2,  1, -1, -2, -2,  0, -3, -1,  4, // V
+    ]
+    mat[(ia * 20i64 + ib).to_u64()]
+}
+
+priv fn sub_score(kind: SeqKind, a: u8, b: u8) -> i64 {
+    match kind {
+        .Protein => blosum62_score(a, b)
+        .Dna | .Rna => {
+            let ua = std.text.ascii_upper(a)
+            let ub = std.text.ascii_upper(b)
+            let na = if kind == .Rna && ua == 85u8 { 84u8 } else { ua }
+            let nb = if kind == .Rna && ub == 85u8 { 84u8 } else { ub }
+            if na == 78u8 || nb == 78u8 {
+                0i64
+            } else if na == nb {
+                2i64
+            } else {
+                -1i64
+            }
+        }
+    }
+}
+
+priv fn clean_seq(raw: str) -> str fails { PhyloError } {
+    let out: str = ""
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if is_ws(b) { continue }
+        if b >= 128u8 {
+            fail .SyntaxError { detail: "non-ASCII character in sequence" }
+        }
+        let u = std.text.ascii_upper(b)
+        if !is_ascii_alpha(u) && u != 42u8 && u != 45u8 {
+            fail .SyntaxError { detail: "invalid sequence character" }
+        }
+        if u != 45u8 {
+            std.text.push_byte(mut out, u)
+        }
+    }
+    if out.is_empty() {
+        fail .InvalidInput { detail: "sequence is empty" }
+    }
+    if out.len() > MAX_SEQ_LEN {
+        fail .InvalidInput { detail: "sequence exceeds maximum length of $MAX_SEQ_LEN" }
+    }
+    out
+}
+
+priv fn extract_fasta_id(header: str) -> str {
+    let t = header.trim()
+    let end: u64 = 0u64
+    while end < t.len() && !is_ws(t.byte(end)) {
+        end += 1u64
+    }
+    if end == 0u64 { "seq" } else { t[0u64..end].clone() }
+}
+
+/// Parse a multi-FASTA string (`>header\nSEQUENCE`).
+pub fn parse_fasta(raw: str) -> Vec<FastaRecord> fails { PhyloError } {
+    let records: Vec<FastaRecord> = []
+    let lines = raw.split("\n")
+    let cur_header: str = ""
+    let cur_seq: str = ""
+    let in_record = false
+    for line_raw in lines {
+        let line = line_raw.trim()
+        if line.is_empty() { continue }
+        if line.starts_with(">") {
+            if in_record {
+                let cleaned = clean_seq(cur_seq)?
+                records.push(FastaRecord {
+                    header: cur_header.clone(),
+                    id: extract_fasta_id(cur_header),
+                    seq: cleaned,
+                })
+                if records.len() > MAX_FASTA_RECORDS {
+                    fail .InvalidInput { detail: "FASTA exceeds maximum of $MAX_FASTA_RECORDS records" }
+                }
+            }
+            cur_header = line[1u64..line.len()].trim().clone()
+            cur_seq = ""
+            in_record = true
+        } else {
+            if !in_record {
+                fail .SyntaxError { detail: "FASTA sequence line appeared before '>' header" }
+            }
+            cur_seq.push(line)
+        }
+    }
+    if in_record {
+        let cleaned = clean_seq(cur_seq)?
+        records.push(FastaRecord {
+            header: cur_header.clone(),
+            id: extract_fasta_id(cur_header),
+            seq: cleaned,
+        })
+        if records.len() > MAX_FASTA_RECORDS {
+            fail .InvalidInput { detail: "FASTA exceeds maximum of $MAX_FASTA_RECORDS records" }
+        }
+    }
+    if records.is_empty() {
+        fail .InvalidInput { detail: "empty FASTA input" }
+    }
+    records
+}
+
+priv fn rev_bytes_to_str(b: Vec<u8>) -> str {
+    let out: str = ""
+    let n = b.len()
+    for k in 0u64..n {
+        let ch = b[n - 1u64 - k]
+        if ch < 128u8 {
+            std.text.push_byte(mut out, ch)
+        }
+    }
+    out
+}
+
+priv fn rle_cigar(ops_rev: Vec<u8>) -> str {
+    let n = ops_rev.len()
+    if n == 0u64 { return "" }
+    let out: str = ""
+    let cur = ops_rev[n - 1u64]
+    let run: u64 = 1u64
+    for k in 1u64..n {
+        let op = ops_rev[n - 1u64 - k]
+        if op == cur {
+            run += 1u64
+        } else {
+            out.push("$run")
+            if cur < 128u8 { std.text.push_byte(mut out, cur) }
+            cur = op
+            run = 1u64
+        }
+    }
+    out.push("$run")
+    if cur < 128u8 { std.text.push_byte(mut out, cur) }
+    out
+}
+
+/// Pairwise Gotoh affine-gap alignment (`Global` Needleman-Wunsch or `Local` Smith-Waterman).
+/// Gap penalty for length k >= 1 is `gap_open + (k - 1) * gap_extend` (both <= 0).
+pub fn align_sequences(
+    raw_a: str,
+    raw_b: str,
+    mode: AlignMode,
+    seq_kind: SeqKind,
+    gap_open: i64,
+    gap_extend: i64,
+) -> AlignResult fails { PhyloError } {
+    if gap_open > 0i64 || gap_extend > 0i64 {
+        fail .InvalidInput { detail: "gap_open and gap_extend must be <= 0" }
+    }
+    if gap_open < -10000i64 || gap_extend < -10000i64 {
+        fail .InvalidInput { detail: "gap penalty magnitude out of bounds" }
+    }
+    let a = clean_seq(raw_a)?
+    let b = clean_seq(raw_b)?
+    let m = a.len()
+    let n = b.len()
+    let cols = n + 1u64
+    let size = (m + 1u64) * cols
+
+    // State codes: 0 = STOP, 1 = M, 2 = D (gap in B / consume A), 3 = I (gap in A / consume B)
+    let dp_m: Vec<i64> = Vec.filled(size, NEG_INF)
+    let dp_d: Vec<i64> = Vec.filled(size, NEG_INF)
+    let dp_i: Vec<i64> = Vec.filled(size, NEG_INF)
+    let tb_m: Vec<u8> = Vec.filled(size, 0u8)
+    let tb_d: Vec<u8> = Vec.filled(size, 0u8)
+    let tb_i: Vec<u8> = Vec.filled(size, 0u8)
+
+    dp_m[0u64] = 0i64
+    if mode == .Global {
+        for i in 1u64..(m + 1u64) {
+            let idx = i * cols
+            dp_d[idx] = gap_open + (i.to_i64() - 1i64) * gap_extend
+            tb_d[idx] = if i == 1u64 { 1u8 } else { 2u8 }
+        }
+        for j in 1u64..(n + 1u64) {
+            dp_i[j] = gap_open + (j.to_i64() - 1i64) * gap_extend
+            tb_i[j] = if j == 1u64 { 1u8 } else { 3u8 }
+        }
+    } else {
+        for i in 1u64..(m + 1u64) {
+            dp_m[i * cols] = 0i64
+        }
+        for j in 1u64..(n + 1u64) {
+            dp_m[j] = 0i64
+        }
+    }
+
+    let best_score: i64 = if mode == .Local { 0i64 } else { NEG_INF }
+    let best_i: u64 = 0u64
+    let best_j: u64 = 0u64
+    let best_st: u8 = 0u8
+
+    for i in 1u64..(m + 1u64) {
+        let ca = a.byte(i - 1u64)
+        for j in 1u64..(n + 1u64) {
+            let cb = b.byte(j - 1u64)
+            let idx = i * cols + j
+            let up = (i - 1u64) * cols + j
+            let left = i * cols + (j - 1u64)
+            let diag = (i - 1u64) * cols + (j - 1u64)
+
+            // D state: consume A[i-1], gap in B
+            let d_from_m = dp_m[up] + gap_open
+            let d_from_d = dp_d[up] + gap_extend
+            let d_from_i = dp_i[up] + gap_open
+            let d_val = d_from_m
+            let d_src: u8 = 1u8
+            if d_from_d > d_val { d_val = d_from_d; d_src = 2u8 }
+            if d_from_i > d_val { d_val = d_from_i; d_src = 3u8 }
+            dp_d[idx] = d_val
+            tb_d[idx] = d_src
+
+            // I state: gap in A, consume B[j-1]
+            let i_from_m = dp_m[left] + gap_open
+            let i_from_i = dp_i[left] + gap_extend
+            let i_from_d = dp_d[left] + gap_open
+            let i_val = i_from_m
+            let i_src: u8 = 1u8
+            if i_from_i > i_val { i_val = i_from_i; i_src = 3u8 }
+            if i_from_d > i_val { i_val = i_from_d; i_src = 2u8 }
+            dp_i[idx] = i_val
+            tb_i[idx] = i_src
+
+            // M state: match/mismatch A[i-1] with B[j-1]
+            let s = sub_score(seq_kind, ca, cb)
+            let m_val = dp_m[diag]
+            let m_src: u8 = 1u8
+            if dp_d[diag] > m_val { m_val = dp_d[diag]; m_src = 2u8 }
+            if dp_i[diag] > m_val { m_val = dp_i[diag]; m_src = 3u8 }
+            m_val = m_val + s
+            if mode == .Local && m_val <= 0i64 {
+                dp_m[idx] = 0i64
+                tb_m[idx] = 0u8
+            } else {
+                dp_m[idx] = m_val
+                tb_m[idx] = m_src
+            }
+
+            if mode == .Local {
+                if dp_m[idx] > best_score {
+                    best_score = dp_m[idx]
+                    best_i = i
+                    best_j = j
+                    best_st = 1u8
+                }
+                if dp_d[idx] > best_score {
+                    best_score = dp_d[idx]
+                    best_i = i
+                    best_j = j
+                    best_st = 2u8
+                }
+                if dp_i[idx] > best_score {
+                    best_score = dp_i[idx]
+                    best_i = i
+                    best_j = j
+                    best_st = 3u8
+                }
+            }
+        }
+    }
+
+    if mode == .Global {
+        let end_idx = m * cols + n
+        best_score = dp_m[end_idx]
+        best_i = m
+        best_j = n
+        best_st = 1u8
+        if dp_d[end_idx] > best_score { best_score = dp_d[end_idx]; best_st = 2u8 }
+        if dp_i[end_idx] > best_score { best_score = dp_i[end_idx]; best_st = 3u8 }
+    } else if best_score <= 0i64 {
+        return AlignResult {
+            mode: mode,
+            seq_kind: seq_kind,
+            score: 0i64,
+            aligned_a: "",
+            aligned_b: "",
+            cigar: "",
+            identity_pct: 0.0,
+            matches: 0u64,
+            gaps: 0u64,
+            aligned_len: 0u64,
+        }
+    }
+
+    let rev_a: Vec<u8> = []
+    let rev_b: Vec<u8> = []
+    let rev_ops: Vec<u8> = []
+    let matches: u64 = 0u64
+    let gaps: u64 = 0u64
+    let ci = best_i
+    let cj = best_j
+    let cst = best_st
+    let max_steps = m + n + 4u64
+    let steps: u64 = 0u64
+
+    while steps < max_steps && cst != 0u8 && (ci > 0u64 || cj > 0u64) {
+        steps += 1u64
+        let idx = ci * cols + cj
+        if mode == .Local && cst == 1u8 && dp_m[idx] == 0i64 {
+            break
+        }
+        if cst == 1u8 {
+            if ci == 0u64 || cj == 0u64 { break }
+            let ca = a.byte(ci - 1u64)
+            let cb = b.byte(cj - 1u64)
+            let prev = tb_m[idx]
+            rev_a.push(ca)
+            rev_b.push(cb)
+            rev_ops.push(77u8) // 'M'
+            let eq = if seq_kind == .Rna {
+                let na = if ca == 85u8 { 84u8 } else { ca }
+                let nb = if cb == 85u8 { 84u8 } else { cb }
+                na == nb
+            } else {
+                ca == cb
+            }
+            if eq { matches += 1u64 }
+            ci -= 1u64
+            cj -= 1u64
+            cst = prev
+        } else if cst == 2u8 {
+            if ci == 0u64 { break }
+            let prev = tb_d[idx]
+            rev_a.push(a.byte(ci - 1u64))
+            rev_b.push(45u8) // '-'
+            rev_ops.push(68u8) // 'D'
+            gaps += 1u64
+            ci -= 1u64
+            cst = prev
+        } else {
+            if cj == 0u64 { break }
+            let prev = tb_i[idx]
+            rev_a.push(45u8) // '-'
+            rev_b.push(b.byte(cj - 1u64))
+            rev_ops.push(73u8) // 'I'
+            gaps += 1u64
+            cj -= 1u64
+            cst = prev
+        }
+    }
+
+    let aln_len = rev_ops.len()
+    let id_pct = if aln_len > 0u64 {
+        (matches.to_f64() / aln_len.to_f64()) * 100.0
+    } else {
+        0.0
+    }
+    AlignResult {
+        mode: mode,
+        seq_kind: seq_kind,
+        score: best_score,
+        aligned_a: rev_bytes_to_str(rev_a),
+        aligned_b: rev_bytes_to_str(rev_b),
+        cigar: rle_cigar(rev_ops),
+        identity_pct: id_pct,
+        matches: matches,
+        gaps: gaps,
+        aligned_len: aln_len,
+    }
+}

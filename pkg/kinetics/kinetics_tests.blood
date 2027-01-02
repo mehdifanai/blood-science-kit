@@ -1,0 +1,165 @@
+namespace blood_kinetics
+
+test "mm_exact_noiseless_recovery_and_svg" {
+    let s: Vec<f64> = [0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0]
+    let v: Vec<f64> = []
+    let vmax_true = 120.0
+    let km_true = 4.5
+    for x in s {
+        v.push(vmax_true * x / (km_true + x))
+    }
+    let res = fit_michaelis_menten(s.view_of(), v.view_of())?
+    assert std.f64.abs(res.vmax - vmax_true) < 1e-6
+    assert std.f64.abs(res.km - km_true) < 1e-6
+    assert res.r_squared > 0.999999
+    assert res.rmse < 1e-6
+
+    let svg = render_mm_svg(s.view_of(), v.view_of(), res.vmax, res.km)
+    assert svg.starts_with("<svg ") && svg.contains("</svg>")
+    assert svg.contains("viewBox=\"0 0 520 240\"")
+    assert !svg.contains("style=")
+    assert svg.contains("0.5 Vmax")
+}
+
+test "mm_noisy_recovery_and_kcat" {
+    let out = fit_json("{\"op\":\"mm\",\"substrate\":[0.5,1,2,4,8,16,32],\"rate\":[9.2,17.1,28.5,44.0,65.2,78.4,89.1],\"enzyme_conc\":0.01}")
+    assert out.contains("\"ok\":true")
+    assert out.contains("\"kcat\":")
+    assert out.contains("\"kcat_over_km\":")
+    assert out.contains("\"svg\":")
+    assert !out.contains("style=")
+}
+
+test "mm_inhibition_modes_competitive_uncompetitive_mixed" {
+    let comp = fit_json("{\"op\":\"mm\",\"substrate\":[1,2,5,10,20,50],\"rate\":[16.6667,28.5714,50,66.6667,80,90.9091],\"inhibitor_mode\":\"competitive\",\"inhibitor_conc\":10,\"ki\":5}")
+    assert comp.contains("\"ok\":true")
+    assert comp.contains("\"inhibitor_mode\":\"competitive\"")
+    assert comp.contains("\"alpha\":3")
+    assert comp.contains("\"km_app\":15")
+
+    let uncomp = fit_json("{\"op\":\"mm\",\"substrate\":[1,2,5,10,20,50],\"rate\":[16.6667,28.5714,50,66.6667,80,90.9091],\"inhibitor_mode\":\"uncompetitive\",\"inhibitor_conc\":10,\"ki\":10}")
+    assert uncomp.contains("\"ok\":true")
+    assert uncomp.contains("\"alpha_prime\":2")
+    assert uncomp.contains("\"vmax_app\":50")
+    assert uncomp.contains("\"km_app\":2.5")
+
+    let mixed = fit_json("{\"op\":\"mm\",\"substrate\":[1,2,5,10,20,50],\"rate\":[16.6667,28.5714,50,66.6667,80,90.9091],\"inhibitor_mode\":\"mixed\",\"inhibitor_conc\":10,\"ki\":5,\"ki_prime\":10}")
+    assert mixed.contains("\"ok\":true")
+    assert mixed.contains("\"inhibitor_mode\":\"mixed\"")
+    assert mixed.contains("\"vmax_app\":50")
+    assert mixed.contains("\"km_app\":7.5")
+}
+
+test "hill_4pl_inhibitor_and_cheng_prusoff" {
+    // True params: bottom=5, top=95, ec50=2.5, hill_slope=1.5
+    let doses: Vec<f64> = [0.05, 0.2, 0.6, 1.5, 2.5, 5.0, 12.0, 40.0]
+    let resp: Vec<f64> = []
+    for d in doses {
+        let ratio = d / 2.5
+        resp.push(5.0 + 90.0 / (1.0 + std.f64.pow(ratio, 1.5)))
+    }
+    let res = fit_hill_4pl(doses.view_of(), resp.view_of())?
+    assert std.f64.abs(res.bottom - 5.0) < 1e-4
+    assert std.f64.abs(res.top - 95.0) < 1e-4
+    assert std.f64.abs(res.ec50 - 2.5) < 1e-4
+    assert std.f64.abs(res.hill_slope - 1.5) < 1e-4
+    assert cooperativity_label(res.hill_slope) == "positive"
+    assert res.r_squared > 0.999999
+
+    // Cheng-Prusoff: substrate_conc = 15, km = 5 => 1 + [S]/Km = 4 => Ki = 2.5 / 4 = 0.625
+    let out = fit_json("{\"op\":\"hill\",\"dose\":[0.05,0.2,0.6,1.5,2.5,5,12,40],\"response\":[94.7458,92.9896,85.2072,65.2492,50,30.1455,13.5245,6.3827],\"substrate_conc\":15,\"km\":5}")
+    assert out.contains("\"ok\":true")
+    assert out.contains("\"cooperativity\":\"positive\"")
+    assert out.contains("\"ki\":0.62")
+    assert out.contains("\"svg\":")
+    assert !out.contains("style=")
+}
+
+test "hill_4pl_agonist_increasing_curve" {
+    // Increasing response: h = -1.2 (negative sign in top-bottom/(1+(x/EC50)^h))
+    let doses: Vec<f64> = [0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0]
+    let resp: Vec<f64> = []
+    for d in doses {
+        resp.push(10.0 + 80.0 / (1.0 + std.f64.pow(d / 4.0, -1.2)))
+    }
+    let res = fit_hill_4pl(doses.view_of(), resp.view_of())?
+    assert std.f64.abs(res.bottom - 10.0) < 1e-4
+    assert std.f64.abs(res.top - 90.0) < 1e-4
+    assert std.f64.abs(res.ec50 - 4.0) < 1e-4
+    assert std.f64.abs(res.hill_slope + 1.2) < 1e-4
+}
+
+test "arrhenius_and_eyring_exact_recovery" {
+    // Generate exact Arrhenius rates with Ea = 50 kJ/mol, ln(A) = 18.0
+    let temps: Vec<f64> = [280.0, 295.0, 310.0, 325.0, 340.0]
+    let rates: Vec<f64> = []
+    let ea_true = 50000.0
+    let ln_a_true = 18.0
+    for tk in temps {
+        rates.push(std.f64.pow(2.71828182845904523536, ln_a_true - ea_true / (R_GAS_J_MOL_K * tk)))
+    }
+    let res = fit_arrhenius_eyring(temps.view_of(), rates.view_of())?
+    assert std.f64.abs(res.ea_kj_mol - 50.0) < 1e-6
+    assert std.f64.abs(res.ln_a - 18.0) < 1e-6
+    assert res.r_squared > 0.999999
+    // Eyring relation: ΔH‡ ≈ Ea - R*T_mean (T_mean ≈ 308 K => ~47.4 kJ/mol)
+    assert res.delta_h_kj_mol > 46.5 && res.delta_h_kj_mol < 48.5
+    // ΔG‡(298.15) = ΔH‡ - 298.15 * ΔS‡ / 1000
+    let dg_check = res.delta_h_kj_mol - 298.15 * res.delta_s_j_mol_k / 1000.0
+    assert std.f64.abs(res.delta_g_298_kj_mol - dg_check) < 1e-9
+
+    let svg = render_arrhenius_svg(temps.view_of(), rates.view_of(), res.ln_a, res.slope, res.ea_kj_mol)
+    assert svg.starts_with("<svg ") && svg.contains("</svg>")
+    assert !svg.contains("style=")
+}
+
+test "kinetics_invalid_inputs_and_malformed_json" {
+    assert fit_json("{not valid json").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"unknown\"}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"mm\",\"substrate\":[1,2],\"rate\":[1,2]}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"mm\",\"substrate\":[1,2,3],\"rate\":[1,2]}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"mm\",\"substrate\":[-1,2,3],\"rate\":[1,2,3]}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"mm\",\"substrate\":[1,2,3],\"rate\":[1,2,3],\"inhibitor_mode\":\"mixed\",\"inhibitor_conc\":1,\"ki\":2}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"hill\",\"dose\":[1,2,3],\"response\":[1,2,3]}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"hill\",\"dose\":[0,1,2,3],\"response\":[1,2,3,4]}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"hill\",\"dose\":[1,2,4,8],\"response\":[5,5,5,5]}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"arrhenius\",\"temp_k\":[300],\"rate_k\":[1]}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"arrhenius\",\"temp_k\":[-10,300],\"rate_k\":[1,2]}").contains("\"ok\":false")
+    assert fit_json("{\"op\":\"arrhenius\",\"temp_k\":[300,320],\"rate_k\":[0,2]}").contains("\"ok\":false")
+}
+
+test "kinetics_nonfinite_and_utf8_safety" {
+    let nan = 0.0 / 0.0
+    let s: Vec<f64> = [1.0, 2.0, nan, 5.0]
+    let r: Vec<f64> = [1.0, 2.0, 3.0, 4.0]
+    let mm_nan = try { let _ = fit_michaelis_menten(s.view_of(), r.view_of())?; false } catch { KineticsError.InvalidInput { .. } => true, KineticsError.DidNotConverge { .. } => false }
+    assert mm_nan
+
+    let bad_utf8: Vec<u8> = [0x7Bu8, 0xFFu8, 0xFEu8, 0x7Du8]
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    fit_json_into(bad_utf8.view_of(), mut out)
+    let txt = out.to_str()?
+    assert txt.contains("\"ok\":false")
+}
+
+test "verify_property_mm_noiseless_recovery" {
+    verify.property(.{ seed: 202701u64, trials: 80u64, name: "mm_noiseless_recovery" }) { mut t =>
+        let vmax = 10.0 + t.pick(500u64).to_f64() * 0.5
+        let km = 0.5 + t.pick(200u64).to_f64() * 0.25
+        let mults: Vec<f64> = [0.2, 0.5, 1.0, 2.0, 4.0, 8.0]
+        let s: Vec<f64> = []
+        let v: Vec<f64> = []
+        for m in mults {
+            let sx = km * m
+            s.push(sx)
+            v.push(vmax * sx / (km + sx))
+        }
+        let res = fit_michaelis_menten(s.view_of(), v.view_of()) catch {
+            KineticsError.InvalidInput { .. } => return false
+            KineticsError.DidNotConverge { .. } => return false
+        }
+        res.r_squared > 0.999
+            && std.f64.abs(res.vmax - vmax) / vmax < 1e-4
+            && std.f64.abs(res.km - km) / km < 1e-4
+    }
+}

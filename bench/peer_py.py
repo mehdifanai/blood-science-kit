@@ -87,6 +87,50 @@ def crc16_x25(data, extra=104):
 
 FRAME_BODY = bytes([18, 0, 0, 1, 1, 1, 33, 0, 0, 212, 48, 0, 0, 208, 129, 151, 24, 0, 198, 208, 198, 232, 253, 0, 0, 232, 253])
 
+
+def cif_bragg_cubic(a=5.431, wl=1.5406, max_h=3):
+    peaks = []
+    for h in range(0, max_h + 1):
+        for k in range(0, max_h + 1):
+            for l in range(0, max_h + 1):
+                if h == 0 and k == 0 and l == 0:
+                    continue
+                q = (h * h + k * k + l * l) / (a * a)
+                d = 1.0 / math.sqrt(q)
+                s = wl / (2.0 * d)
+                if s <= 1.0:
+                    peaks.append((h, k, l, d, 2.0 * math.degrees(math.asin(s))))
+    return len(peaks)
+
+
+def orbit_kepler_solve(m_rad=1.2, e=0.05):
+    ea = m_rad + e * math.sin(m_rad)
+    for _ in range(12):
+        f = ea - e * math.sin(ea) - m_rad
+        fp = 1.0 - e * math.cos(ea)
+        fpp = e * math.sin(ea)
+        step = f / (fp - 0.5 * f * fpp / fp)
+        ea -= step
+        if abs(step) < 1e-13:
+            break
+    return ea
+
+
+def wagner_pruss_psat_kpa(t_c=100.0):
+    tc, pc = 647.096, 22064.0
+    tk = t_c + 273.15
+    tau = 1.0 - tk / tc
+    ln_p = (tc / tk) * (
+        -7.85951783 * tau
+        + 1.84408259 * (tau ** 1.5)
+        - 11.7866497 * (tau ** 3.0)
+        + 22.6807411 * (tau ** 3.5)
+        - 15.9618719 * (tau ** 4.0)
+        + 1.80122502 * (tau ** 7.5)
+    )
+    return pc * math.exp(ln_p)
+
+
 print(json.dumps({
     "runtime": {"python": platform.python_version(), "iters": ITERS},
     "note": "Pure Python stdlib core math only (no JSON parse/emit or SVG render).",
@@ -96,5 +140,8 @@ print(json.dumps({
         "mavlink_raycast_core_only": bench(lambda: raycast(0.008, 0.01)),
         "mavlink_crc16_core_only": bench(lambda: crc16_x25(FRAME_BODY, 104)),
         "medunits_scores_core_only": bench(medunits_scores),
+        "cif_bragg_core_only": bench(cif_bragg_cubic),
+        "orbit_kepler_core_only": bench(orbit_kepler_solve),
+        "metrology_wagner_pruss_core_only": bench(wagner_pruss_psat_kpa),
     },
 }, indent=2))

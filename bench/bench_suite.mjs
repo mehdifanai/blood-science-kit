@@ -121,6 +121,30 @@ const workloads = {
     ]],
   },
   medunits: { op: "summary", sex: "female", age_years: 70 },
+  spectra: {
+    mgf: "BEGIN IONS\nTITLE=Synthetic MS2\nPEPMASS=200.1000 5000\nCHARGE=1+\n100.0500 1000\n156.1102 450\n182.0894 800\nEND IONS",
+    tolerance_da: 0.02,
+  },
+  cif: {
+    cif: "data_si\n_cell_length_a 5.4309(2)\n_cell_length_b 5.4309(2)\n_cell_length_c 5.4309(2)\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_symmetry_Int_Tables_number 227\n_cell_formula_units_Z 8\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nSi1 Si 0.0 0.0 0.0\nSi2 Si 0.25 0.25 0.25\n",
+  },
+  phylo: {
+    newick: "((A:0.1,B:0.1)95:0.2,(C:0.15,D:0.15)88:0.15);",
+    compare_newick: "((A:0.1,C:0.1):0.2,(B:0.15,D:0.15):0.15);",
+  },
+  orbit: {
+    tle: "ISS (ZARYA)\n1 25544U 98067A   26365.50000000  .00016717  00000-0  29808-3 0  9995\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537",
+    verify_checksum: false,
+    duration_min: 95,
+    step_min: 10,
+  },
+  kinetics: {
+    op: "mm",
+    substrate: [0.5, 1, 2, 5, 10, 20, 50],
+    rate: [20, 33.3333, 50, 71.4286, 83.3333, 90.9091, 96.1538],
+    enzyme_conc: 0.01,
+  },
+  metrology: { op: "iapws", temp_k: 373.124 },
 };
 
 // Lightweight JS peer implementations for apples-to-apples steady-state comparison
@@ -193,6 +217,12 @@ const wasmResults = {
   csl_format_apa7: benchWasm("csl_format", workloads.csl),
   mavlink_verify: benchWasm("mavlink_verify", workloads.mavlink),
   medunits_eval_summary: benchWasm("medunits_eval", workloads.medunits),
+  spectra_analyze: benchWasm("spectra_analyze", workloads.spectra),
+  cif_analyze: benchWasm("cif_analyze", workloads.cif),
+  phylo_analyze: benchWasm("phylo_analyze", workloads.phylo),
+  orbit_propagate: benchWasm("orbit_propagate", workloads.orbit),
+  kinetics_fit: benchWasm("kinetics_fit", workloads.kinetics),
+  metrology_eval_iapws: benchWasm("metrology_eval", workloads.metrology),
 };
 
 const poly = [

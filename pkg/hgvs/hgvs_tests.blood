@@ -168,6 +168,31 @@ test "spdi_dinucleotide_trinucleotide_repeats_and_delins_parsimony" {
     assert normalize_json("{\"ref_seq\":\"ACGT\",\"pos0\":0,\"deleted\":\"TT\",\"inserted\":\"\"}").contains("\"ok\":false")
 }
 
+priv layer RawRefSeqCap(id: str, seq: str): RefSeqCap {
+    fn seq_id() -> str { id.clone() }
+    fn seq_len() -> u64 { seq.len() }
+    fn base_at(pos0: u64) -> Option<u8> {
+        if pos0 < seq.len() {
+            .Some(seq.byte(pos0))
+        } else {
+            .None
+        }
+    }
+}
+
+test "normalize_spdi_left_rolls_lowercase_refseq" {
+    provide { RawRefSeqCap("NC_LOWER.1", "aaa") } {
+        let sp = hgvs_to_spdi(parse_hgvs("g.3delA")?)?
+        assert sp.pos0 == 0u64 && sp.deleted == "A" && sp.inserted == ""
+    }
+    provide { RawRefSeqCap("NC_LOWER2.1", "aaat") } {
+        let sp_dup = hgvs_to_spdi(parse_hgvs("g.2_3dup")?)?
+        assert sp_dup.pos0 == 0u64 && sp_dup.deleted == "" && sp_dup.inserted == "AA"
+        let sp_ins = hgvs_to_spdi(parse_hgvs("g.3_4insA")?)?
+        assert sp_ins.pos0 == 0u64 && sp_ins.deleted == "" && sp_ins.inserted == "A"
+    }
+}
+
 test "verify_property_spdi_repeat_rich_idempotency" {
     let seq = "ATATATATATGCAGCAGCAGGGGGGTTTTCCCC"
     verify.property(.{ seed: 202652u64, trials: 200u64, name: "spdi_repeat_idempotent" }) { mut t =>

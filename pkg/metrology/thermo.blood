@@ -1,0 +1,381 @@
+namespace blood_metrology
+
+// Critical parameters for ordinary water (IAPWS-95, Wagner & Pruss 2002)
+pub const H2O_TC_K: f64 = 647.096
+pub const H2O_PC_MPA: f64 = 22.064
+pub const H2O_RHOC_KG_M3: f64 = 322.0
+pub const H2O_TRIPLE_K: f64 = 273.16
+pub const H2O_NBP_K: f64 = 373.124
+pub const H2O_HFG_NBP_KJ_KG: f64 = 2256.44
+
+// Universal gas constant in MPa * L / (mol * K) = J / (mol * K) * 1e-3 (exact 2019 SI)
+pub const R_MPA_L_MOL_K: f64 = 8.31446261815324e-3
+
+@derive(Show, Eq)
+pub enum ThermoError {
+    OutOfRange { detail: str },
+    InvalidInput { detail: str },
+}
+
+@derive(Copy, Show)
+pub struct IapwsResult {
+    pub temp_k: f64,
+    pub p_sat_mpa: f64,
+    pub p_sat_kpa: f64,
+    pub rho_l_kg_m3: f64,
+    pub rho_v_kg_m3: f64,
+    pub h_fg_kj_kg: f64,
+}
+
+@derive(Show)
+pub struct PrResult {
+    pub z_liquid: f64,
+    pub z_vapor: f64,
+    pub molar_vol_l_mol: f64,
+    pub molar_vol_liquid_l_mol: f64,
+    pub molar_vol_vapor_l_mol: f64,
+    pub phi_liquid: f64,
+    pub phi_vapor: f64,
+    pub cubic_residual: f64,
+    pub root_count: u64,
+}
+
+@derive(Show)
+pub struct PsychroResult {
+    pub t_db_c: f64,
+    pub rh_pct: f64,
+    pub press_kpa: f64,
+    pub p_sat_kpa: f64,
+    pub p_v_kpa: f64,
+    pub t_dp_c: f64,
+    pub t_wb_c: f64,
+    pub w_g_per_kg: f64,
+    pub h_kj_per_kg: f64,
+}
+
+priv fn fexp(x: f64) -> f64 {
+    if x > 709.0 {
+        return 1.0e308
+    }
+    if x < -745.0 {
+        return 0.0
+    }
+    std.f64.pow(2.71828182845904523536, x)
+}
+
+priv fn facos(x: f64) -> f64 {
+    let cx = std.f64.clamp(x, -1.0, 1.0)
+    std.f64.atan2(std.f64.sqrt(std.f64.max(1.0 - cx * cx, 0.0)), cx)
+}
+
+/// Wagner-Pruss (IAPWS-95 auxiliary) water saturation properties for T in [273.16, 647.096] K.
+pub fn iapws_saturation(temp_k: f64) -> IapwsResult fails { ThermoError } {
+    if !std.f64.is_finite(temp_k) || temp_k < H2O_TRIPLE_K || temp_k > H2O_TC_K {
+        fail .OutOfRange { detail: "temp_k must be finite and in [273.16, 647.096] K" }
+    }
+    let tau = std.f64.max(1.0 - temp_k / H2O_TC_K, 0.0)
+    let p_sat_mpa = H2O_PC_MPA
+    let rho_l = H2O_RHOC_KG_M3
+    let rho_v = H2O_RHOC_KG_M3
+    let h_fg = 0.0
+
+    if tau > 0.0 {
+        let t05 = std.f64.sqrt(tau)
+        let t1 = tau
+        let t15 = t1 * t05
+        let t3 = t1 * t1 * t1
+        let t35 = t3 * t05
+        let t4 = t3 * t1
+        let t75 = t4 * t35
+        let ln_pr = (H2O_TC_K / temp_k) * (
+            -7.85951783 * t1
+            + 1.84408259 * t15
+            - 11.7866497 * t3
+            + 22.6807411 * t35
+            - 15.9618719 * t4
+            + 1.80122502 * t75
+        )
+        p_sat_mpa = H2O_PC_MPA * fexp(ln_pr)
+
+        let u = std.f64.cbrt(tau) // tau^(1/3) = tau^(2/6)
+        let u2 = u * u
+        let u5 = u2 * u2 * u
+        let u16 = u5 * u5 * u5 * u
+        let u43 = u16 * u16 * u5 * u5 * u
+        let u110 = u43 * u43 * u16 * u5 * u2 * u
+        // Guard u^110 at tiny tau cleanly (at tau=1, u=1; at tau=0.578, u=0.833)
+        rho_l = H2O_RHOC_KG_M3 * (
+            1.0
+            + 1.99274064 * u
+            + 1.09965342 * u2
+            - 0.510839303 * u5
+            - 1.75493479 * u16
+            - 45.5170352 * u43
+            - 6.74694450e5 * u110
+        )
+
+        let v = std.f64.sqrt(u) // tau^(1/6)
+        let v2 = u              // tau^(2/6)
+        let v4 = u2             // tau^(4/6)
+        let v8 = u2 * u2        // tau^(8/6)
+        let v18 = tau * tau * tau // tau^(18/6) = tau^3
+        let v37 = v18 * v18 * v   // tau^(37/6)
+        let v71 = v37 * v18 * v8 * v8 // 37 + 18 + 8 + 8 = 71
+        let ln_vr = -2.03150240 * v2
+            - 2.68302940 * v4
+            - 5.38626492 * v8
+            - 17.2991605 * v18
+            - 44.7586581 * v37
+            - 63.9201063 * v71
+        rho_v = H2O_RHOC_KG_M3 * fexp(ln_vr)
+
+        let tau_ref = 1.0 - H2O_NBP_K / H2O_TC_K
+        h_fg = H2O_HFG_NBP_KJ_KG * std.f64.pow(tau / tau_ref, 0.38)
+    }
+
+    IapwsResult {
+        temp_k: temp_k,
+        p_sat_mpa: p_sat_mpa,
+        p_sat_kpa: p_sat_mpa * 1000.0,
+        rho_l_kg_m3: rho_l,
+        rho_v_kg_m3: rho_v,
+        h_fg_kj_kg: h_fg,
+    }
+}
+
+priv fn pr_cubic_eval(z: f64, c2: f64, c1: f64, c0: f64) -> f64 {
+    ((z + c2) * z + c1) * z + c0
+}
+
+priv fn pr_cubic_polish(z_init: f64, c2: f64, c1: f64, c0: f64) -> f64 {
+    let z = z_init
+    for _ in 0u64..6u64 {
+        let f = pr_cubic_eval(z, c2, c1, c0)
+        let df = (3.0 * z + 2.0 * c2) * z + c1
+        if std.f64.abs(df) < 1e-15 {
+            break
+        }
+        let z_next = z - f / df
+        if !std.f64.is_finite(z_next) {
+            break
+        }
+        if std.f64.abs(pr_cubic_eval(z_next, c2, c1, c0)) <= std.f64.abs(f) {
+            z = z_next
+        } else {
+            break
+        }
+    }
+    z
+}
+
+priv fn pr_ln_phi(z: f64, big_a: f64, big_b: f64) -> f64 {
+    let sqrt2 = 1.41421356237309504880
+    let num = z + (1.0 + sqrt2) * big_b
+    let den = z + (1.0 - sqrt2) * big_b
+    (z - 1.0) - std.f64.ln(z - big_b) - (big_a / (2.0 * sqrt2 * big_b)) * std.f64.ln(num / den)
+}
+
+/// Peng-Robinson cubic EOS solver using exact Cardano/Vieta trigonometric roots
+/// followed by Newton-Raphson polishing.
+pub fn peng_robinson(
+    temp_k: f64,
+    press_mpa: f64,
+    tc_k: f64,
+    pc_mpa: f64,
+    omega: f64,
+) -> PrResult fails { ThermoError } {
+    if !std.f64.is_finite(temp_k) || temp_k <= 0.0 {
+        fail .InvalidInput { detail: "temp_k must be finite and > 0 K" }
+    }
+    if !std.f64.is_finite(press_mpa) || press_mpa <= 0.0 {
+        fail .InvalidInput { detail: "press_mpa must be finite and > 0 MPa" }
+    }
+    if !std.f64.is_finite(tc_k) || tc_k <= 0.0 {
+        fail .InvalidInput { detail: "tc_k must be finite and > 0 K" }
+    }
+    if !std.f64.is_finite(pc_mpa) || pc_mpa <= 0.0 {
+        fail .InvalidInput { detail: "pc_mpa must be finite and > 0 MPa" }
+    }
+    if !std.f64.is_finite(omega) || omega < -1.0 || omega > 2.5 {
+        fail .InvalidInput { detail: "omega must be finite and in [-1.0, 2.5]" }
+    }
+
+    let tr = temp_k / tc_k
+    let kappa = if omega <= 0.491 {
+        0.37464 + 1.54226 * omega - 0.26992 * omega * omega
+    } else {
+        0.379642 + 1.48503 * omega - 0.164423 * omega * omega + 0.016666 * omega * omega * omega
+    }
+    let root_alpha = 1.0 + kappa * (1.0 - std.f64.sqrt(tr))
+    let alpha = root_alpha * root_alpha
+
+    let rt = R_MPA_L_MOL_K * temp_k
+    let rtc = R_MPA_L_MOL_K * tc_k
+    let a = 0.4572355289213822 * rtc * rtc / pc_mpa * alpha
+    let b = 0.07779607390388846 * rtc / pc_mpa
+    let big_a = a * press_mpa / (rt * rt)
+    let big_b = b * press_mpa / rt
+
+    let c2 = -(1.0 - big_b)
+    let c1 = big_a - 3.0 * big_b * big_b - 2.0 * big_b
+    let c0 = -(big_a * big_b - big_b * big_b - big_b * big_b * big_b)
+
+    let shift = c2 / 3.0
+    let p = c1 - c2 * c2 / 3.0
+    let q = (2.0 * c2 * c2 * c2) / 27.0 - (c2 * c1) / 3.0 + c0
+    let half_q = 0.5 * q
+    let third_p = p / 3.0
+    let disc = half_q * half_q + third_p * third_p * third_p
+
+    let raw_roots: Vec<f64> = []
+    if disc > 0.0 {
+        let sd = std.f64.sqrt(disc)
+        let u = std.f64.cbrt(-half_q + sd)
+        let v = std.f64.cbrt(-half_q - sd)
+        raw_roots.push(pr_cubic_polish(u + v - shift, c2, c1, c0))
+    } else {
+        let r = std.f64.sqrt(std.f64.max(-third_p, 0.0))
+        if r <= 1e-18 {
+            raw_roots.push(pr_cubic_polish(-shift, c2, c1, c0))
+        } else {
+            let arg = -half_q / (r * r * r)
+            let theta = facos(arg)
+            for k in 0u64..3u64 {
+                let ang = (theta + std.f64.TAU * k.to_f64()) / 3.0
+                let z = 2.0 * r * std.f64.cos(ang) - shift
+                raw_roots.push(pr_cubic_polish(z, c2, c1, c0))
+            }
+        }
+    }
+
+    // Keep physical roots with Z > B
+    let phys: Vec<f64> = []
+    for z in raw_roots {
+        if std.f64.is_finite(z) && z > big_b {
+            phys.push(z)
+        }
+    }
+    if phys.len() == 0u64 {
+        fail .OutOfRange { detail: "no physical compressibility root with Z > B found" }
+    }
+    let z_liq = phys[0u64]
+    let z_vap = phys[0u64]
+    for z in phys {
+        if z < z_liq { z_liq = z }
+        if z > z_vap { z_vap = z }
+    }
+
+    let phi_l = fexp(pr_ln_phi(z_liq, big_a, big_b))
+    let phi_v = fexp(pr_ln_phi(z_vap, big_a, big_b))
+    let v_l = z_liq * rt / press_mpa
+    let v_v = z_vap * rt / press_mpa
+    let v_stable = if phi_l <= phi_v { v_l } else { v_v }
+    let res_l = std.f64.abs(pr_cubic_eval(z_liq, c2, c1, c0))
+    let res_v = std.f64.abs(pr_cubic_eval(z_vap, c2, c1, c0))
+    let max_res = std.f64.max(res_l, res_v)
+
+    PrResult {
+        z_liquid: z_liq,
+        z_vapor: z_vap,
+        molar_vol_l_mol: v_stable,
+        molar_vol_liquid_l_mol: v_l,
+        molar_vol_vapor_l_mol: v_v,
+        phi_liquid: phi_l,
+        phi_vapor: phi_v,
+        cubic_residual: max_res,
+        root_count: phys.len(),
+    }
+}
+
+priv fn psat_moist_air_kpa(t_c: f64) -> f64 {
+    if t_c >= 0.01 {
+        let tk = t_c + 273.15
+        if tk <= H2O_TC_K {
+            let res = iapws_saturation(tk) catch {
+                ThermoError.OutOfRange { .. } => return 0.61094 * fexp(17.625 * t_c / (243.04 + t_c))
+                ThermoError.InvalidInput { .. } => return 0.61094 * fexp(17.625 * t_c / (243.04 + t_c))
+            }
+            return res.p_sat_kpa
+        }
+    }
+    // Magnus-Tetens saturation vapor pressure over ice (< 0.01 C)
+    0.61121 * fexp((22.587 * t_c) / (273.86 + t_c))
+}
+
+priv fn wb_balance(t_wb: f64, t_db: f64, w_obs: f64, press_kpa: f64) -> f64 {
+    let p_ws = psat_moist_air_kpa(t_wb)
+    let denom_p = std.f64.max(press_kpa - p_ws, 1e-9)
+    let w_s = 0.621945 * p_ws / denom_p
+    let w_calc = if t_wb >= 0.0 {
+        ((2501.0 - 2.326 * t_wb) * w_s - 1.006 * (t_db - t_wb))
+            / (2501.0 + 1.86 * t_db - 4.186 * t_wb)
+    } else {
+        ((2830.0 - 0.24 * t_wb) * w_s - 1.006 * (t_db - t_wb))
+            / (2830.0 + 1.86 * t_db - 2.1 * t_wb)
+    }
+    w_calc - w_obs
+}
+
+/// Moist-air psychrometrics (IAPWS/Magnus vapor pressure, Magnus dew point,
+/// bisection adiabatic wet-bulb temperature, humidity ratio, specific enthalpy).
+pub fn psychrometrics(t_db_c: f64, rh_pct: f64, press_kpa: f64) -> PsychroResult fails { ThermoError } {
+    if !std.f64.is_finite(t_db_c) || t_db_c < -80.0 || t_db_c > 150.0 {
+        fail .OutOfRange { detail: "t_db_c must be finite and in [-80, 150] C" }
+    }
+    if !std.f64.is_finite(rh_pct) || rh_pct <= 0.0 || rh_pct > 100.0 {
+        fail .OutOfRange { detail: "rh_pct must be finite and in (0, 100]" }
+    }
+    if !std.f64.is_finite(press_kpa) || press_kpa <= 0.0 {
+        fail .OutOfRange { detail: "press_kpa must be finite and > 0 kPa" }
+    }
+    let p_sat = psat_moist_air_kpa(t_db_c)
+    let p_v = (rh_pct / 100.0) * p_sat
+    if p_v >= press_kpa {
+        fail .OutOfRange { detail: "vapor pressure exceeds or equals barometric pressure" }
+    }
+    // Magnus-Alduchov-Eskridge dew point inversion
+    let gamma = std.f64.ln(p_v / 0.61094)
+    let denom_dp = 17.625 - gamma
+    if std.f64.abs(denom_dp) < 1e-9 {
+        fail .OutOfRange { detail: "dew point denominator singular" }
+    }
+    let t_dp = 243.04 * gamma / denom_dp
+
+    let w_kg = 0.621945 * p_v / (press_kpa - p_v)
+    let w_g = w_kg * 1000.0
+    let h_kj = 1.006 * t_db_c + w_kg * (2501.0 + 1.86 * t_db_c)
+
+    // Bisection wet-bulb temperature in [t_dp, t_db]
+    let hi = t_db_c
+    let lo = std.f64.min(t_dp - 0.5, hi - 1e-4)
+    let guard_iter: u64 = 0u64
+    while wb_balance(lo, t_db_c, w_kg, press_kpa) > 0.0 && guard_iter < 20u64 && lo > -120.0 {
+        lo -= 5.0
+        guard_iter += 1u64
+    }
+    let t_wb = if rh_pct >= 99.9999 {
+        t_db_c
+    } else {
+        for _ in 0u64..70u64 {
+            let mid = 0.5 * (lo + hi)
+            if wb_balance(mid, t_db_c, w_kg, press_kpa) < 0.0 {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    PsychroResult {
+        t_db_c: t_db_c,
+        rh_pct: rh_pct,
+        press_kpa: press_kpa,
+        p_sat_kpa: p_sat,
+        p_v_kpa: p_v,
+        t_dp_c: t_dp,
+        t_wb_c: t_wb,
+        w_g_per_kg: w_g,
+        h_kj_per_kg: h_kj,
+    }
+}

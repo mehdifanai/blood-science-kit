@@ -1,0 +1,150 @@
+namespace blood_cif
+
+priv fn escape_xml(s: str) -> str {
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        match b {
+            38u8 => buf.push_str("&amp;")
+            60u8 => buf.push_str("&lt;")
+            62u8 => buf.push_str("&gt;")
+            34u8 => buf.push_str("&quot;")
+            39u8 => buf.push_str("&#39;")
+            _ => {
+                if b >= 0x20u8 && b != 0x7Fu8 {
+                    buf.push_byte(b)
+                }
+            }
+        }
+    }
+    buf.to_str() catch {
+        std.Malformed { .. } => {
+            let safe: str = ""
+            for i in 0u64..s.len() {
+                let b = s.byte(i)
+                match b {
+                    38u8 => safe.push("&amp;")
+                    60u8 => safe.push("&lt;")
+                    62u8 => safe.push("&gt;")
+                    34u8 => safe.push("&quot;")
+                    39u8 => safe.push("&#39;")
+                    _ => {
+                        if b >= 0x20u8 && b < 0x7Fu8 {
+                            std.text.push_byte(mut safe, b)
+                        }
+                    }
+                }
+            }
+            safe
+        }
+    }
+}
+
+priv fn atom_color(sym: str) -> str {
+    match sym {
+        "O" => "#e03e52"
+        "N" => "#3b82f6"
+        "S" => "#d4a017"
+        "C" => "#8b857c"
+        "Si" => "#d97706"
+        "Fe" => "#b45309"
+        "Cu" => "#c2410c"
+        "Cl" | "F" => "#22a06b"
+        "Na" | "K" | "Ca" => "#7c3aed"
+        _ => "#0ea5e9"
+    }
+}
+
+priv fn fmt_f(x: f64) -> str {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, 2u8)
+    s
+}
+
+/// Render a self-contained, CSP-safe pure-SVG `(a, b)`-plane unit-cell projection (zero inline `style=`).
+pub fn render_svg(data: CifData) -> str {
+    let w = 420.0
+    let h = 300.0
+    let pad = 42.0
+    let gr = deg_to_rad(data.cell.gamma_deg)
+    let ax = data.cell.a
+    let ay = 0.0
+    let bx = data.cell.b * std.f64.cos(gr)
+    let by = data.cell.b * std.f64.sin(gr)
+
+    // Four parallelogram corners in (x, y) Cartesian plane
+    let c0x = 0.0
+    let c0y = 0.0
+    let c1x = ax
+    let c1y = ay
+    let c2x = ax + bx
+    let c2y = ay + by
+    let c3x = bx
+    let c3y = by
+
+    let min_x = std.f64.min(std.f64.min(c0x, c1x), std.f64.min(c2x, c3x))
+    let max_x = std.f64.max(std.f64.max(c0x, c1x), std.f64.max(c2x, c3x))
+    let min_y = std.f64.min(std.f64.min(c0y, c1y), std.f64.min(c2y, c3y))
+    let max_y = std.f64.max(std.f64.max(c0y, c1y), std.f64.max(c2y, c3y))
+    let span_x = std.f64.max(max_x - min_x, 1e-6)
+    let span_y = std.f64.max(max_y - min_y, 1e-6)
+    let scale = std.f64.min((w - 2.0 * pad) / span_x, (h - 2.0 * pad - 14.0) / span_y)
+    let ox = (w - span_x * scale) * 0.5 - min_x * scale
+    let oy = (h + 10.0 + span_y * scale) * 0.5 + min_y * scale
+
+    // Helper transform: sx = ox + x*scale, sy = oy - y*scale
+    let p0x = ox + c0x * scale
+    let p0y = oy - c0y * scale
+    let p1x = ox + c1x * scale
+    let p1y = oy - c1y * scale
+    let p2x = ox + c2x * scale
+    let p2y = oy - c2y * scale
+    let p3x = ox + c3x * scale
+    let p3y = oy - c3y * scale
+
+    let title = if data.block_name.is_empty() { "Unit Cell (a, b)" } else { data.block_name }
+    let s: str = ""
+    s.push("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 420 300\" role=\"img\" aria-label=\"Unit cell projection ${escape_xml(title)}\">")
+    s.push("<text x=\"16\" y=\"20\" fill=\"currentColor\" font-family=\"ui-sans-serif, system-ui, sans-serif\" font-size=\"12\" font-weight=\"600\">${escape_xml(title)} (a, b plane)</text>")
+
+    // Midline fractional grid at 0.5
+    let ha0x = ox + (0.5 * ax) * scale
+    let ha0y = oy - (0.5 * ay) * scale
+    let ha1x = ox + (0.5 * ax + bx) * scale
+    let ha1y = oy - (0.5 * ay + by) * scale
+    let hb0x = ox + (0.5 * bx) * scale
+    let hb0y = oy - (0.5 * by) * scale
+    let hb1x = ox + (ax + 0.5 * bx) * scale
+    let hb1y = oy - (ay + 0.5 * by) * scale
+    s.push("<line x1=\"${fmt_f(ha0x)}\" y1=\"${fmt_f(ha0y)}\" x2=\"${fmt_f(ha1x)}\" y2=\"${fmt_f(ha1y)}\" stroke=\"currentColor\" stroke-opacity=\"0.2\" stroke-dasharray=\"3 3\" stroke-width=\"1\"/>")
+    s.push("<line x1=\"${fmt_f(hb0x)}\" y1=\"${fmt_f(hb0y)}\" x2=\"${fmt_f(hb1x)}\" y2=\"${fmt_f(hb1y)}\" stroke=\"currentColor\" stroke-opacity=\"0.2\" stroke-dasharray=\"3 3\" stroke-width=\"1\"/>")
+
+    // Unit cell parallelogram
+    s.push("<polygon points=\"${fmt_f(p0x)},${fmt_f(p0y)} ${fmt_f(p1x)},${fmt_f(p1y)} ${fmt_f(p2x)},${fmt_f(p2y)} ${fmt_f(p3x)},${fmt_f(p3y)}\" fill=\"none\" stroke=\"currentColor\" stroke-opacity=\"0.75\" stroke-width=\"1.8\"/>")
+
+    // Highlight a and b lattice vectors
+    s.push("<line x1=\"${fmt_f(p0x)}\" y1=\"${fmt_f(p0y)}\" x2=\"${fmt_f(p1x)}\" y2=\"${fmt_f(p1y)}\" stroke=\"#c81634\" stroke-width=\"2.2\"/>")
+    s.push("<line x1=\"${fmt_f(p0x)}\" y1=\"${fmt_f(p0y)}\" x2=\"${fmt_f(p3x)}\" y2=\"${fmt_f(p3y)}\" stroke=\"#3b82f6\" stroke-width=\"2.2\"/>")
+    s.push("<text x=\"${fmt_f((p0x + p1x) * 0.5)}\" y=\"${fmt_f(p0y + 15.0)}\" fill=\"#c81634\" font-family=\"ui-monospace, Consolas, monospace\" font-size=\"11\" font-weight=\"700\" text-anchor=\"middle\">a</text>")
+    s.push("<text x=\"${fmt_f((p0x + p3x) * 0.5 - 12.0)}\" y=\"${fmt_f((p0y + p3y) * 0.5)}\" fill=\"#3b82f6\" font-family=\"ui-monospace, Consolas, monospace\" font-size=\"11\" font-weight=\"700\" text-anchor=\"end\">b</text>")
+
+    // Atom projections wrapped into [0, 1)
+    let limit = if data.atoms.len() < 128u64 { data.atoms.len() } else { 128u64 }
+    for i in 0u64..limit {
+        let at = data.atoms[i]
+        let fx = at.x - std.f64.round(at.x - 0.5)
+        let fy = at.y - std.f64.round(at.y - 0.5)
+        let fz = at.z - std.f64.round(at.z - 0.5)
+        let cx = fx * ax + fy * bx
+        let cy = fx * ay + fy * by
+        let sx = ox + cx * scale
+        let sy = oy - cy * scale
+        let r = 5.5 + std.f64.clamp(fz, 0.0, 1.0) * 3.5
+        let col = atom_color(at.symbol)
+        s.push("<circle cx=\"${fmt_f(sx)}\" cy=\"${fmt_f(sy)}\" r=\"${fmt_f(r)}\" fill=\"$col\" fill-opacity=\"0.88\" stroke=\"currentColor\" stroke-width=\"0.8\"/>")
+        s.push("<text x=\"${fmt_f(sx + r + 3.0)}\" y=\"${fmt_f(sy + 3.0)}\" fill=\"currentColor\" font-family=\"ui-monospace, Consolas, monospace\" font-size=\"9\">${escape_xml(at.label)}</text>")
+    }
+
+    s.push("</svg>")
+    s
+}

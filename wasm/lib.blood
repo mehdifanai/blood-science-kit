@@ -61,3 +61,51 @@ pub fn medunits_eval(input: [u8], mut out: [u8]) -> i32 {
     blood_medunits.eval_json_into(input, mut buf)
     flush_out(buf, mut out)
 }
+
+/// Zero-import WASM C-ABI entrypoint: JCAMP-DX/MGF spectroscopy, Savitzky-Golay smoothing, neutral losses, and cosine similarity.
+@export("spectra_analyze")
+pub fn spectra_analyze(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(2048u64)
+    blood_spectra.analyze_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: IUCr CIF 1.1 crystallography, reciprocal cell, minimum-image distances, and Bragg XRD.
+@export("cif_analyze")
+pub fn cif_analyze(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(2048u64)
+    blood_cif.analyze_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: Newick phylogenetics, Robinson-Foulds, UPGMA, and FASTA affine-gap sequence alignment.
+@export("phylo_analyze")
+pub fn phylo_analyze(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(2048u64)
+    blood_phylo.analyze_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: NORAD TLE checksum verification and analytical Kepler + J2 secular orbital propagator.
+@export("orbit_propagate")
+pub fn orbit_propagate(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(2048u64)
+    blood_orbit.propagate_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: Michaelis-Menten, 4PL Hill dose-response, and Arrhenius/Eyring nonlinear kinetics fitting.
+@export("kinetics_fit")
+pub fn kinetics_fit(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(2048u64)
+    blood_kinetics.fit_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}
+
+/// Zero-import WASM C-ABI entrypoint: CODATA 2022 SI constants, JCGM 100 (GUM) uncertainty propagation, IAPWS-95, Peng-Robinson, and psychrometrics.
+@export("metrology_eval")
+pub fn metrology_eval(input: [u8], mut out: [u8]) -> i32 {
+    let buf = std.bytes.Bytes.with_capacity(2048u64)
+    blood_metrology.eval_json_into(input, mut buf)
+    flush_out(buf, mut out)
+}

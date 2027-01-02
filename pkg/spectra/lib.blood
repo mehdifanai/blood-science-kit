@@ -1,0 +1,874 @@
+namespace blood_spectra
+
+pub const VERSION: str = "0.2.0"
+
+@derive(Show, Eq)
+pub enum SpectraError {
+    SyntaxError { detail: str },
+    InvalidInput { detail: str },
+}
+
+@derive(Copy, Show)
+pub struct Peak {
+    pub mz: f64,
+    pub intensity: f64,
+}
+
+@derive(Copy, Show)
+pub struct NormalizedPeak {
+    pub mz: f64,
+    pub intensity: f64,
+    pub bpi_pct: f64,
+}
+
+@derive(Show)
+pub struct NeutralLossHit {
+    pub formula: str,
+    pub loss_da: f64,
+    pub origin_mz: f64,
+    pub observed_mz: f64,
+    pub delta_da: f64,
+    pub error_da: f64,
+}
+
+@derive(Show)
+pub struct Spectrum {
+    pub title: str,
+    pub data_type: str,
+    pub x_units: str,
+    pub y_units: str,
+    pub is_continuous: bool,
+    pub precursor_mz: f64,
+    pub charge: i64,
+    pub rt_seconds: f64,
+    pub peaks: Vec<Peak>,
+    pub raw_x: Vec<f64>,
+    pub raw_y: Vec<f64>,
+}
+
+@derive(Copy)
+priv struct MatchCand {
+    i: u64,
+    j: u64,
+    diff: f64,
+    prod: f64,
+}
+
+priv fn is_ws_b(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8
+}
+
+priv fn split_num_tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && (is_ws_b(line.byte(i)) || line.byte(i) == 44u8 || line.byte(i) == 59u8) {
+            i += 1u64
+        }
+        let st = i
+        while i < n && !is_ws_b(line.byte(i)) && line.byte(i) != 44u8 && line.byte(i) != 59u8 {
+            i += 1u64
+        }
+        if i > st {
+            out.push(line[st..i].clone())
+        }
+    }
+    out
+}
+
+priv fn parse_f64_strict(s: str, label: str) -> f64 fails { SpectraError } {
+    let t = s.trim()
+    if t.is_empty() {
+        fail .SyntaxError { detail: "empty numeric value for $label" }
+    }
+    let v = std.num.parse_f64(t) catch {
+        std.Malformed { .. } => fail .SyntaxError { detail: "invalid numeric value for $label" }
+    }
+    if !std.f64.is_finite(v) {
+        fail .InvalidInput { detail: "non-finite numeric value for $label" }
+    }
+    v
+}
+
+priv fn sort_peaks_by_mz(mut peaks: Vec<Peak>) {
+    peaks.sort_by { a, b =>
+        if a.mz < b.mz { .Less }
+        else if a.mz > b.mz { .Greater }
+        else if a.intensity > b.intensity { .Less }
+        else if a.intensity < b.intensity { .Greater }
+        else { .Equal }
+    }
+}
+
+/// 5-point Savitzky-Golay smoothing filter (`[-3, 12, 17, 12, -3] / 35`).
+pub fn savgol_smooth_5(ys: [f64]) -> Vec<f64> {
+    let n = ys.len()
+    let out: Vec<f64> = ys.to_vec()
+    if n < 5u64 {
+        return out
+    }
+    for i in 2u64..(n - 2u64) {
+        let v = (-3.0 * ys[i - 2u64]
+            + 12.0 * ys[i - 1u64]
+            + 17.0 * ys[i]
+            + 12.0 * ys[i + 1u64]
+            - 3.0 * ys[i + 2u64]) / 35.0
+        out[i] = v
+    }
+    out
+}
+
+/// Pick local maxima from a continuous profile above `min_rel * max_intensity`.
+pub fn pick_local_maxima(xs: [f64], ys: [f64], min_rel: f64) -> Vec<Peak> {
+    let n = if xs.len() < ys.len() { xs.len() } else { ys.len() }
+    let peaks: Vec<Peak> = []
+    if n == 0u64 { return peaks }
+    let max_y = 0.0
+    let max_i: u64 = 0u64
+    for i in 0u64..n {
+        if ys[i] > max_y {
+            max_y = ys[i]
+            max_i = i
+        }
+    }
+    if max_y <= 0.0 { return peaks }
+    let thr = max_y * std.f64.clamp(min_rel, 0.0, 1.0)
+    if n >= 3u64 {
+        for i in 1u64..(n - 1u64) {
+            if ys[i] >= thr && ys[i] >= ys[i - 1u64] && ys[i] > ys[i + 1u64] {
+                peaks.push(Peak { mz: xs[i], intensity: ys[i] })
+            }
+        }
+    }
+    if peaks.is_empty() {
+        peaks.push(Peak { mz: xs[max_i], intensity: ys[max_i] })
+    }
+    sort_peaks_by_mz(mut peaks)
+    peaks
+}
+
+/// Parse an IUPAC JCAMP-DX spectrum supporting `##XYDATA=(X++(Y..Y))` and `##PEAK TABLE=(XY..XY)`.
+pub fn parse_jcamp(raw: str) -> Spectrum fails { SpectraError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail .SyntaxError { detail: "empty JCAMP-DX input" }
+    }
+    let title = ""
+    let data_type = ""
+    let x_units = "m/z"
+    let y_units = "INTENSITY"
+    let firstx = 0.0
+    let lastx = 0.0
+    let deltax = 0.0
+    let has_deltax = false
+    let xfactor = 1.0
+    let yfactor = 1.0
+    let npoints: u64 = 0u64
+    let mode: u8 = 0u8 // 0=header, 1=xydata, 2=peak_table
+    let raw_x: Vec<f64> = []
+    let raw_y: Vec<f64> = []
+    let peaks: Vec<Peak> = []
+    let saw_jcamp_hdr = false
+
+    for raw_line in s.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("$$") {
+            continue
+        }
+        if line.starts_with("##") {
+            saw_jcamp_hdr = true
+            let eq_opt: Option<u64> = try { .Some(line.find("=")?) } catch { NotFound {} => .None }
+            let .Some(eq_pos) = eq_opt else {
+                fail .SyntaxError { detail: "malformed JCAMP-DX header line" }
+            }
+            let key = std.text.ascii_upper_str(line[2u64..eq_pos].trim())
+            let val = line[eq_pos + 1u64..line.len()].trim()
+            match key {
+                "TITLE" => { title = val; mode = 0u8 }
+                "DATA TYPE" | "DATATYPE" => { data_type = val; mode = 0u8 }
+                "XUNITS" => { x_units = val; mode = 0u8 }
+                "YUNITS" => { y_units = val; mode = 0u8 }
+                "FIRSTX" => { firstx = parse_f64_strict(val, "FIRSTX")?; mode = 0u8 }
+                "LASTX" => { lastx = parse_f64_strict(val, "LASTX")?; mode = 0u8 }
+                "DELTAX" => {
+                    deltax = parse_f64_strict(val, "DELTAX")?
+                    has_deltax = std.f64.abs(deltax) > 0.0
+                    mode = 0u8
+                }
+                "XFACTOR" => {
+                    xfactor = parse_f64_strict(val, "XFACTOR")?
+                    if xfactor == 0.0 {
+                        fail .InvalidInput { detail: "XFACTOR cannot be zero" }
+                    }
+                    mode = 0u8
+                }
+                "YFACTOR" => {
+                    yfactor = parse_f64_strict(val, "YFACTOR")?
+                    if yfactor == 0.0 {
+                        fail .InvalidInput { detail: "YFACTOR cannot be zero" }
+                    }
+                    mode = 0u8
+                }
+                "NPOINTS" => {
+                    let nf = parse_f64_strict(val, "NPOINTS")?
+                    if nf < 0.0 || nf > 100000.0 {
+                        fail .InvalidInput { detail: "NPOINTS out of range" }
+                    }
+                    npoints = std.f64.round(nf).to_u64()
+                    mode = 0u8
+                }
+                "XYDATA" => {
+                    let vu = std.text.ascii_upper_str(val)
+                    if vu.contains("XY..XY") {
+                        mode = 2u8
+                    } else {
+                        mode = 1u8
+                    }
+                }
+                "PEAK TABLE" | "PEAKTABLE" => {
+                    let vu = std.text.ascii_upper_str(val)
+                    if !vu.is_empty() && !vu.contains("XY..XY") && !vu.contains("X,Y") {
+                        fail .InvalidInput { detail: "unsupported JCAMP-DX PEAK TABLE format '$val' (supported: XY..XY)" }
+                    }
+                    mode = 2u8
+                }
+                "END" => {
+                    break
+                }
+                _ => {
+                    mode = 0u8
+                }
+            }
+            continue
+        }
+
+        if mode == 1u8 {
+            // Equidistant XYDATA=(X++(Y..Y))
+            if !has_deltax && npoints > 1u64 {
+                deltax = (lastx - firstx) / (npoints - 1u64).to_f64()
+                has_deltax = std.f64.abs(deltax) > 0.0
+            }
+            let toks = split_num_tokens(line)
+            if toks.len() < 2u64 {
+                fail .SyntaxError { detail: "JCAMP XYDATA line requires X followed by Y values" }
+            }
+            let x0 = parse_f64_strict(toks[0u64], "XYDATA x")?
+            let step = if has_deltax { deltax } else { 1.0 }
+            for ti in 1u64..toks.len() {
+                if raw_x.len() >= 65536u64 {
+                    fail .InvalidInput { detail: "JCAMP-DX XYDATA exceeds 65536-point limit" }
+                }
+                let yv = parse_f64_strict(toks[ti], "XYDATA y")? * yfactor
+                let xv = if has_deltax {
+                    x0 * xfactor + (ti - 1u64).to_f64() * step
+                } else {
+                    (x0 + (ti - 1u64).to_f64()) * xfactor
+                }
+                if !std.f64.is_finite(xv) || !std.f64.is_finite(yv) {
+                    fail .InvalidInput { detail: "JCAMP-DX XYDATA value overflowed to non-finite float" }
+                }
+                raw_x.push(xv)
+                raw_y.push(yv)
+            }
+        } else if mode == 2u8 {
+            // Peak table pairs (XY..XY)
+            let toks = split_num_tokens(line)
+            if toks.len() % 2u64 != 0u64 {
+                fail .SyntaxError { detail: "JCAMP PEAK TABLE requires even number of X,Y values" }
+            }
+            let ti: u64 = 0u64
+            while ti < toks.len() {
+                if peaks.len() >= 65536u64 {
+                    fail .InvalidInput { detail: "JCAMP-DX PEAK TABLE exceeds 65536-peak limit" }
+                }
+                let xv = parse_f64_strict(toks[ti], "PEAK TABLE x")? * xfactor
+                let yv = parse_f64_strict(toks[ti + 1u64], "PEAK TABLE y")? * yfactor
+                if !std.f64.is_finite(xv) || !std.f64.is_finite(yv) {
+                    fail .InvalidInput { detail: "JCAMP-DX PEAK TABLE value overflowed to non-finite float" }
+                }
+                if yv < 0.0 {
+                    fail .InvalidInput { detail: "peak intensity cannot be negative" }
+                }
+                peaks.push(Peak { mz: xv, intensity: yv })
+                ti += 2u64
+            }
+        }
+    }
+
+    if !saw_jcamp_hdr {
+        fail .SyntaxError { detail: "missing JCAMP-DX '##' headers" }
+    }
+    if raw_x.len() > 0u64 {
+        let smooth = savgol_smooth_5(raw_y.view_of())
+        let picked = pick_local_maxima(raw_x.view_of(), smooth.view_of(), 0.01)
+        return Spectrum {
+            title: title,
+            data_type: data_type,
+            x_units: x_units,
+            y_units: y_units,
+            is_continuous: true,
+            precursor_mz: 0.0,
+            charge: 0i64,
+            rt_seconds: 0.0,
+            peaks: picked,
+            raw_x: raw_x,
+            raw_y: smooth,
+        }
+    }
+    if peaks.is_empty() {
+        fail .SyntaxError { detail: "JCAMP-DX contains no XYDATA or PEAK TABLE entries" }
+    }
+    sort_peaks_by_mz(mut peaks)
+    Spectrum {
+        title: title,
+        data_type: data_type,
+        x_units: x_units,
+        y_units: y_units,
+        is_continuous: false,
+        precursor_mz: 0.0,
+        charge: 0i64,
+        rt_seconds: 0.0,
+        peaks: peaks,
+        raw_x: [],
+        raw_y: [],
+    }
+}
+
+priv fn parse_mgf_charge(raw: str) -> i64 {
+    let s = raw.trim()
+    if s.is_empty() { return 0i64 }
+    let sign: i64 = 1i64
+    let digits: str = ""
+    let started = false
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 45u8 {
+            sign = -1i64
+            if started { break }
+        } else if b >= 48u8 && b <= 57u8 {
+            started = true
+            std.text.push_byte(mut digits, b)
+        } else if started {
+            break
+        }
+    }
+    if digits.is_empty() { return 0i64 }
+    let mag = std.num.parse_u64(digits) catch {
+        std.Malformed { .. } => return 0i64
+        std.Overflow { .. } => return 0i64
+    }
+    if mag > 100u64 { return 0i64 }
+    mag.to_i64() * sign
+}
+
+/// Parse a Mascot Generic Format (MGF) MS/MS spectrum block (`BEGIN IONS` .. `END IONS`).
+pub fn parse_mgf(raw: str) -> Spectrum fails { SpectraError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail .SyntaxError { detail: "empty MGF input" }
+    }
+    let in_ions = false
+    let saw_end = false
+    let title = ""
+    let precursor_mz = 0.0
+    let charge: i64 = 0i64
+    let rt_sec = 0.0
+    let peaks: Vec<Peak> = []
+
+    for raw_line in s.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") || line.starts_with("/") {
+            continue
+        }
+        if line == "BEGIN IONS" {
+            in_ions = true
+            continue
+        }
+        if line == "END IONS" {
+            saw_end = true
+            break
+        }
+        if !in_ions {
+            continue
+        }
+        let eq_opt: Option<u64> = try { .Some(line.find("=")?) } catch { NotFound {} => .None }
+        if eq_opt is .Some(ep) {
+            let key = std.text.ascii_upper_str(line[0u64..ep].trim())
+            let val = line[ep + 1u64..line.len()].trim()
+            match key {
+                "TITLE" => title = val
+                "PEPMASS" => {
+                    let toks = split_num_tokens(val)
+                    if toks.len() >= 1u64 {
+                        let pm = parse_f64_strict(toks[0u64], "PEPMASS")?
+                        if pm < 0.0 {
+                            fail .InvalidInput { detail: "PEPMASS cannot be negative" }
+                        }
+                        precursor_mz = pm
+                    }
+                }
+                "CHARGE" => charge = parse_mgf_charge(val)
+                "RTINSECONDS" => {
+                    let rt = parse_f64_strict(val, "RTINSECONDS")?
+                    if rt < 0.0 {
+                        fail .InvalidInput { detail: "RTINSECONDS cannot be negative" }
+                    }
+                    rt_sec = rt
+                }
+                _ => {}
+            }
+            continue
+        }
+        let toks = split_num_tokens(line)
+        if toks.len() < 2u64 {
+            fail .SyntaxError { detail: "MGF peak line requires 'mz intensity'" }
+        }
+        let mz = parse_f64_strict(toks[0u64], "mz")?
+        let inten = parse_f64_strict(toks[1u64], "intensity")?
+        if mz < 0.0 {
+            fail .InvalidInput { detail: "peak m/z cannot be negative" }
+        }
+        if inten < 0.0 {
+            fail .InvalidInput { detail: "peak intensity cannot be negative" }
+        }
+        peaks.push(Peak { mz: mz, intensity: inten })
+    }
+
+    if !in_ions || !saw_end {
+        fail .SyntaxError { detail: "MGF block must contain both BEGIN IONS and END IONS" }
+    }
+    if peaks.is_empty() {
+        fail .SyntaxError { detail: "MGF spectrum contains no peaks" }
+    }
+    sort_peaks_by_mz(mut peaks)
+    Spectrum {
+        title: title,
+        data_type: "MASS SPECTRUM",
+        x_units: "m/z",
+        y_units: "INTENSITY",
+        is_continuous: false,
+        precursor_mz: precursor_mz,
+        charge: charge,
+        rt_seconds: rt_sec,
+        peaks: peaks,
+        raw_x: [],
+        raw_y: [],
+    }
+}
+
+/// Total Ion Current (sum of positive peak intensities).
+pub fn compute_tic(peaks: [Peak]) -> f64 {
+    let total = 0.0
+    for p in peaks {
+        if p.intensity > 0.0 { total += p.intensity }
+    }
+    total
+}
+
+/// Base peak (highest intensity peak; tie-break lowest m/z).
+pub fn base_peak(peaks: [Peak]) -> Option<Peak> {
+    if peaks.is_empty() { return .None }
+    let best = peaks[0u64]
+    for i in 1u64..peaks.len() {
+        let p = peaks[i]
+        if p.intensity > best.intensity || (p.intensity == best.intensity && p.mz < best.mz) {
+            best = p
+        }
+    }
+    .Some(best)
+}
+
+/// Top `limit` peaks sorted descending by intensity with normalized `%BPI`.
+pub fn top_peaks_bpi(peaks: [Peak], limit: u64) -> Vec<NormalizedPeak> {
+    let out: Vec<NormalizedPeak> = []
+    let .Some(bp) = base_peak(peaks) else { return out }
+    if bp.intensity <= 0.0 { return out }
+    let sorted: Vec<Peak> = peaks.to_vec()
+    sorted.sort_by { a, b =>
+        if a.intensity > b.intensity { .Less }
+        else if a.intensity < b.intensity { .Greater }
+        else if a.mz < b.mz { .Less }
+        else if a.mz > b.mz { .Greater }
+        else { .Equal }
+    }
+    let count = if sorted.len() < limit { sorted.len() } else { limit }
+    for i in 0u64..count {
+        let p = sorted[i]
+        out.push(NormalizedPeak {
+            mz: p.mz,
+            intensity: p.intensity,
+            bpi_pct: (p.intensity / bp.intensity) * 100.0,
+        })
+    }
+    out
+}
+
+/// Mass accuracy error in parts per million (ppm).
+pub fn ppm_error(observed_mz: f64, theoretical_mz: f64) -> f64 {
+    if theoretical_mz <= 0.0 { return 0.0 }
+    ((observed_mz - theoretical_mz) / theoretical_mz) * 1.0e6
+}
+
+/// Screen neutral losses (`H2O`, `NH3`, `CO`, `CO2`, `C2H2O`, `HPO3`) from precursor and top peaks.
+pub fn detect_neutral_losses(peaks: [Peak], precursor_mz: f64, tolerance_da: f64) -> Vec<NeutralLossHit> {
+    let losses: Vec<(str, f64)> = [
+        ("H2O", 18.01056),
+        ("NH3", 17.02655),
+        ("CO", 27.99492),
+        ("CO2", 43.98983),
+        ("C2H2O", 42.01056),
+        ("HPO3", 79.96633),
+    ]
+    let origins: Vec<f64> = []
+    if precursor_mz > 0.0 {
+        origins.push(precursor_mz)
+    }
+    let tops = top_peaks_bpi(peaks, 5u64)
+    for tp in tops {
+        let dup = for ox in origins {
+            if std.f64.abs(ox - tp.mz) < 1e-4 { break true }
+        } else {
+            false
+        }
+        if !dup {
+            origins.push(tp.mz)
+        }
+    }
+    let hits: Vec<NeutralLossHit> = []
+    for origin in origins {
+        for loss in losses {
+            let best_err = tolerance_da + 1.0
+            let best_mz = 0.0
+            let found = false
+            for p in peaks {
+                if p.mz >= origin { continue }
+                let delta = origin - p.mz
+                let err = std.f64.abs(delta - loss.1)
+                if err <= tolerance_da && err < best_err {
+                    best_err = err
+                    best_mz = p.mz
+                    found = true
+                }
+            }
+            if found && hits.len() < 32u64 {
+                let obs_delta = origin - best_mz
+                hits.push(NeutralLossHit {
+                    formula: loss.0.clone(),
+                    loss_da: loss.1,
+                    origin_mz: origin,
+                    observed_mz: best_mz,
+                    delta_da: obs_delta,
+                    error_da: obs_delta - loss.1,
+                })
+            }
+        }
+    }
+    hits
+}
+
+/// Cosine spectral similarity in `[0.0, 1.0]` using greedy closest-m/z peak matching within `tolerance_da`.
+pub fn cosine_similarity(a: [Peak], b: [Peak], tolerance_da: f64) -> f64 {
+    if a.is_empty() || b.is_empty() || tolerance_da < 0.0 {
+        return 0.0
+    }
+    let na2 = 0.0
+    for p in a {
+        if p.intensity > 0.0 { na2 += p.intensity * p.intensity }
+    }
+    let nb2 = 0.0
+    for q in b {
+        if q.intensity > 0.0 { nb2 += q.intensity * q.intensity }
+    }
+    let denom = std.f64.sqrt(na2) * std.f64.sqrt(nb2)
+    if denom <= 0.0 { return 0.0 }
+
+    let cands: Vec<MatchCand> = []
+    for i in 0u64..a.len() {
+        if a[i].intensity <= 0.0 { continue }
+        for j in 0u64..b.len() {
+            if b[j].intensity <= 0.0 { continue }
+            let diff = std.f64.abs(a[i].mz - b[j].mz)
+            if diff <= tolerance_da {
+                cands.push(MatchCand {
+                    i: i,
+                    j: j,
+                    diff: diff,
+                    prod: a[i].intensity * b[j].intensity,
+                })
+            }
+        }
+    }
+    cands.sort_by { x, y =>
+        if x.diff < y.diff { .Less }
+        else if x.diff > y.diff { .Greater }
+        else if x.prod > y.prod { .Less }
+        else if x.prod < y.prod { .Greater }
+        else { .Equal }
+    }
+    let used_a = Vec.filled(a.len(), false)
+    let used_b = Vec.filled(b.len(), false)
+    let dot = 0.0
+    for c in cands {
+        if used_a[c.i] || used_b[c.j] { continue }
+        used_a[c.i] = true
+        used_b[c.j] = true
+        dot += c.prod
+    }
+    std.f64.clamp(dot / denom, 0.0, 1.0)
+}
+
+// ============================================================================
+// JSON Entrypoint (Shared by WASM & CLI)
+// ============================================================================
+
+priv fn push_f64(mut out: std.bytes.Bytes, x: f64, decimals: u8) {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, decimals)
+    out.push_str(s)
+}
+
+priv fn write_err(mut out: std.bytes.Bytes, msg: str) {
+    out.push_str("{\"ok\":false,\"error\":")
+    std.json.push_str(mut out, msg)
+    out.push_str("}")
+}
+
+priv fn parse_json_peaks(arr_cur: std.json.Cursor) -> Vec<Peak> fails { SpectraError } {
+    let raw_peaks: Vec<Peak> = []
+    let ac = arr_cur
+    try {
+        while ac.next_elem()? is .Some(item) {
+            let mz = item.f64_or("mz", -1.0)?
+            let inten = item.f64_or("intensity", -1.0)?
+            raw_peaks.push(Peak { mz: mz, intensity: inten })
+        }
+    } catch {
+        std.json.Bad { .. } => fail .SyntaxError { detail: "invalid peak array JSON" }
+    }
+    let peaks: Vec<Peak> = []
+    for p in raw_peaks {
+        if !std.f64.is_finite(p.mz) || !std.f64.is_finite(p.intensity) {
+            fail .InvalidInput { detail: "peak mz and intensity must be finite" }
+        }
+        if p.mz < 0.0 {
+            fail .InvalidInput { detail: "peak m/z cannot be negative" }
+        }
+        if p.intensity < 0.0 {
+            fail .InvalidInput { detail: "peak intensity cannot be negative" }
+        }
+        peaks.push(p)
+    }
+    if peaks.is_empty() {
+        fail .SyntaxError { detail: "peaks array cannot be empty" }
+    }
+    sort_peaks_by_mz(mut peaks)
+    peaks
+}
+
+/// Analyze a JCAMP-DX, MGF, or JSON peak-list spectrum into JSON with SVG plot.
+pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
+    let c = std.json.Cursor.new(input)
+    let fmt = c.str_or("format", "") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let jcamp_opt = c.opt_str("jcamp") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let mgf_opt = c.opt_str("mgf") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let input_opt = c.opt_str("input") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid JSON input"); return }
+    }
+    let title_opt = c.opt_str("title") catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid title"); return }
+    }
+    let tol = c.f64_or("tolerance_da", 0.02) catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid tolerance_da"); return }
+    }
+    if !std.f64.is_finite(tol) || tol <= 0.0 {
+        write_err(mut out, "tolerance_da must be finite and positive")
+        return
+    }
+    let prec_override = c.f64_or("precursor_mz", -1.0) catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid precursor_mz"); return }
+    }
+    if !std.f64.is_finite(prec_override) {
+        write_err(mut out, "precursor_mz must be finite")
+        return
+    }
+    if prec_override != -1.0 && prec_override < 0.0 {
+        write_err(mut out, "precursor_mz cannot be negative")
+        return
+    }
+    let has_theo = false
+    let theo_mz = 0.0
+    try {
+        if c.opt_field("theoretical_mz")? is .Some(tc) {
+            theo_mz = tc.as_f64()?
+            has_theo = true
+        }
+    } catch {
+        std.json.Bad { .. } => { write_err(mut out, "invalid theoretical_mz"); return }
+    }
+    if has_theo && (!std.f64.is_finite(theo_mz) || theo_mz <= 0.0) {
+        write_err(mut out, "theoretical_mz must be finite and positive")
+        return
+    }
+
+    let spec = try {
+        let fmt_l = std.text.ascii_lower_str(fmt.trim())
+        if fmt_l == "jcamp" || fmt_l == "jcamp_dx" || fmt_l == "jcamp-dx" {
+            let txt = if jcamp_opt is .Some(j) { j } else if input_opt is .Some(inp) { inp } else {
+                fail SpectraError.SyntaxError { detail: "missing 'jcamp' or 'input' field" }
+            }
+            parse_jcamp(txt)?
+        } else if fmt_l == "mgf" {
+            let txt = if mgf_opt is .Some(m) { m } else if input_opt is .Some(inp) { inp } else {
+                fail SpectraError.SyntaxError { detail: "missing 'mgf' or 'input' field" }
+            }
+            parse_mgf(txt)?
+        } else if jcamp_opt is .Some(j) {
+            parse_jcamp(j)?
+        } else if mgf_opt is .Some(m) {
+            parse_mgf(m)?
+        } else if (c.opt_field("peaks") catch { std.json.Bad { .. } => .None }) is .Some(arr) {
+            let pks = parse_json_peaks(arr)?
+            Spectrum {
+                title: if title_opt is .Some(tv) { tv } else { "" },
+                data_type: "MASS SPECTRUM",
+                x_units: "m/z",
+                y_units: "INTENSITY",
+                is_continuous: false,
+                precursor_mz: if prec_override >= 0.0 { prec_override } else { 0.0 },
+                charge: 0i64,
+                rt_seconds: 0.0,
+                peaks: pks,
+                raw_x: [],
+                raw_y: [],
+            }
+        } else if input_opt is .Some(inp) {
+            let trimmed = inp.trim()
+            if trimmed.starts_with("##") {
+                parse_jcamp(trimmed)?
+            } else if trimmed.contains("BEGIN IONS") {
+                parse_mgf(trimmed)?
+            } else {
+                fail SpectraError.SyntaxError { detail: "unrecognized spectrum format in 'input'" }
+            }
+        } else {
+            fail SpectraError.SyntaxError { detail: "missing 'jcamp', 'mgf', 'peaks', or 'input' field" }
+        }
+    } catch {
+        SpectraError.SyntaxError { detail } => { write_err(mut out, detail); return }
+        SpectraError.InvalidInput { detail } => { write_err(mut out, detail); return }
+    }
+
+    if prec_override >= 0.0 {
+        spec.precursor_mz = prec_override
+    }
+    let tic = compute_tic(spec.peaks.view_of())
+    let bp_opt = base_peak(spec.peaks.view_of())
+    let top = top_peaks_bpi(spec.peaks.view_of(), 20u64)
+    let losses = detect_neutral_losses(spec.peaks.view_of(), spec.precursor_mz, tol)
+
+    // Optional cosine similarity against reference_peaks or reference_mgf
+    let has_cos = false
+    let cos_val = 0.0
+    let ref_mgf_opt = c.opt_str("reference_mgf") catch { std.json.Bad { .. } => .None }
+    if ref_mgf_opt is .Some(rm) {
+        let rspec = parse_mgf(rm) catch {
+            SpectraError.SyntaxError { detail } => { write_err(mut out, "invalid reference_mgf: $detail"); return }
+            SpectraError.InvalidInput { detail } => { write_err(mut out, "invalid reference_mgf: $detail"); return }
+        }
+        cos_val = cosine_similarity(spec.peaks.view_of(), rspec.peaks.view_of(), tol)
+        has_cos = true
+    } else if (c.opt_field("reference_peaks") catch { std.json.Bad { .. } => .None }) is .Some(rarr) {
+        let rpks = parse_json_peaks(rarr) catch {
+            SpectraError.SyntaxError { detail } => { write_err(mut out, "invalid reference_peaks: $detail"); return }
+            SpectraError.InvalidInput { detail } => { write_err(mut out, "invalid reference_peaks: $detail"); return }
+        }
+        cos_val = cosine_similarity(spec.peaks.view_of(), rpks.view_of(), tol)
+        has_cos = true
+    }
+
+    let svg = render_svg(spec)
+    out.push_str("{\"ok\":true,\"title\":")
+    std.json.push_str(mut out, spec.title)
+    out.push_str(",\"data_type\":")
+    std.json.push_str(mut out, spec.data_type)
+    out.push_str(",\"x_units\":")
+    std.json.push_str(mut out, spec.x_units)
+    out.push_str(",\"y_units\":")
+    std.json.push_str(mut out, spec.y_units)
+    out.push_str(",\"is_continuous\":")
+    out.push_str(if spec.is_continuous { "true" } else { "false" })
+    out.push_str(",\"peak_count\":")
+    out.push_u64(spec.peaks.len())
+    out.push_str(",\"tic\":")
+    push_f64(mut out, tic, 4u8)
+    out.push_str(",\"precursor_mz\":")
+    push_f64(mut out, spec.precursor_mz, 5u8)
+    out.push_str(",\"charge\":")
+    out.push_i64(spec.charge)
+    out.push_str(",\"rt_seconds\":")
+    push_f64(mut out, spec.rt_seconds, 2u8)
+    if bp_opt is .Some(bp) {
+        out.push_str(",\"base_peak\":{\"mz\":")
+        push_f64(mut out, bp.mz, 5u8)
+        out.push_str(",\"intensity\":")
+        push_f64(mut out, bp.intensity, 4u8)
+        out.push_str("}")
+        if has_theo {
+            let obs_for_ppm = if spec.precursor_mz > 0.0 { spec.precursor_mz } else { bp.mz }
+            out.push_str(",\"ppm_error\":")
+            push_f64(mut out, ppm_error(obs_for_ppm, theo_mz), 3u8)
+        }
+    }
+    if has_cos {
+        out.push_str(",\"cosine_similarity\":")
+        push_f64(mut out, cos_val, 5u8)
+    }
+    out.push_str(",\"top_peaks\":[")
+    for i in 0u64..top.len() {
+        if i > 0u64 { out.push_str(",") }
+        let p = top[i]
+        out.push_str("{\"mz\":")
+        push_f64(mut out, p.mz, 5u8)
+        out.push_str(",\"intensity\":")
+        push_f64(mut out, p.intensity, 4u8)
+        out.push_str(",\"bpi_pct\":")
+        push_f64(mut out, p.bpi_pct, 2u8)
+        out.push_str("}")
+    }
+    out.push_str("],\"neutral_losses\":[")
+    for i in 0u64..losses.len() {
+        if i > 0u64 { out.push_str(",") }
+        let h = losses[i]
+        out.push_str("{\"formula\":")
+        std.json.push_str(mut out, h.formula)
+        out.push_str(",\"loss_da\":")
+        push_f64(mut out, h.loss_da, 5u8)
+        out.push_str(",\"origin_mz\":")
+        push_f64(mut out, h.origin_mz, 5u8)
+        out.push_str(",\"observed_mz\":")
+        push_f64(mut out, h.observed_mz, 5u8)
+        out.push_str(",\"delta_da\":")
+        push_f64(mut out, h.delta_da, 5u8)
+        out.push_str(",\"error_da\":")
+        push_f64(mut out, h.error_da, 5u8)
+        out.push_str("}")
+    }
+    out.push_str("],\"svg\":")
+    std.json.push_str(mut out, svg)
+    out.push_str("}")
+}
+
+pub fn analyze_json(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    analyze_json_into(std.bytes.of_str(input).view_of(), mut out)
+    out.to_str() catch {
+        std.Malformed { .. } => "{\"ok\":false,\"error\":\"utf8\"}"
+    }
+}

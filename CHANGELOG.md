@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.2.0 (2027-01-02)
+
+Expanded `blood-science-kit` from **6 to 12 zero-capability (`caps: []`) pure-Blood (`v0.0.28`) scientific libraries**, upgraded `blood_mol`, `blood_csl`, and `blood_hgvs`, wired all 12 C-ABI WASM exports (`0` host imports) and CLI subcommands, and launched the 12-tab Browser WASM Studio (`121/121` Blood tests, `0` lint findings, `82/82` WASM assertions, `15/15` CLI smoke checks).
+
+### New Zero-Capability Packages (`caps: []`)
+
+- **`pkg/spectra` (`blood_spectra`)**: Uncompressed IUPAC JCAMP-DX (`##XYDATA=(X++(Y..Y))`, `##PEAK TABLE=(XY..XY)`) and MGF parser, TIC/base-peak/`%BPI`, 5-point Savitzky-Golay smoothing & peak picking, `ppm_error`, neutral-loss screening (`H2O`, `NH3`, `CO`, `CO2`, `C2H2O`, `HPO3`), greedy cosine similarity, and pure-Blood `520x240` SVG spectrum plots.
+- **`pkg/cif` (`blood_cif`)**: IUCr CIF 1.1 parser with `(su)` uncertainty tracking, token-aware Hermann-Mauguin & IT `1..=230` crystal system classification, metric-tensor positive-definiteness validation, cell volume, reciprocal cell, 27-shift minimum-image interatomic distances, geometric Bragg `d_hkl` and powder XRD `2θ` peaks (without space-group systematic-absence filtering), listed-site crystal density (without symmetry expansion from `_cell_formula_units_Z`), and pure-Blood `420x300` `(a, b)` unit-cell SVG projections.
+- **`pkg/phylo` (`blood_phylo`)**: Bounded-depth Newick parser, patristic distance matrix, ultrametricity check, exact unrooted Robinson-Foulds distance, UPGMA tree builder, multi-FASTA affine-gap Gotoh Needleman-Wunsch & Smith-Waterman aligners (DNA/RNA & 20x20 `BLOSUM62` with CIGAR), and pure-Blood `520x260` rectangular phylogram SVGs.
+- **`pkg/orbit` (`blood_orbit`)**: 69-column 2/3-line NORAD TLE parser and mod-10 checksum verifier, analytical Kepler + secular J2 propagator (`"model": "kepler_j2_secular"`, not SDP4 deep-space resonance), Halley-stabilized Newton-Raphson Kepler solver, GMST/ECEF/iterative WGS-84 ground track, topocentric azimuth/elevation/range pass checks, and dateline-safe `520x260` equirectangular ground-track SVG maps.
+- **`pkg/kinetics` (`blood_kinetics`)**: Hanes-Woolf initialization + damped Levenberg-Marquardt Michaelis-Menten and competitive/uncompetitive/mixed inhibition fits, 4PL Hill dose-response (`ln(ec50)` LM + Cheng-Prusoff `Ki`), Arrhenius and Eyring transition-state OLS (`Ea`, `ΔH‡`, `ΔS‡`, `ΔG‡`), and pure-Blood `520x240` curve-fit SVGs.
+- **`pkg/metrology` (`blood_metrology`)**: Exact 2019 SI and CODATA 2022 physical constants, JCGM 100:2008 (GUM) correlated uncertainty propagation with pivoted-Cholesky PSD validation, Welch-Satterthwaite `ν_eff` and BIPM parenthesized formatting, Wagner-Pruss IAPWS-95 water saturation, Cardano+Newton Peng-Robinson cubic EOS, and adiabatic-bisection moist-air psychrometrics.
+
+### Existing Package Upgrades & Hardening
+
+- **`blood_mol`**: Added `O(E)` V2000/V3000 duplicate-bond map, compact `@derive(Copy)` `HortonCand` + BFS branch disjointness + lazy `parents_cache` SSSR, anionic `[p-]`/`[n-]` and degree-2 cationic `[n+]1ccccc1`/`[p+]1ccccc1` aromatic kekulization fixes, `rdbe(mol)` and `element_mass_pct(mol)`, and new `pkg/mol/stoich.blood` (hydrate/parenthesis formula parser e.g. `CuSO4*5H2O`, exact integer Gaussian-elimination reaction balancer e.g. `FeS2 + O2 -> Fe2O3 + SO2`, atom economy, limiting reagent & theoretical yields).
+- **`blood_csl`**: Added `pkg/csl/bibtex.blood` for BibTeX import (`@article`, `@book`, `@inproceedings`, `@misc`, LaTeX diacritics) and `"emit_bibtex": true` export.
+- **`blood_hgvs`**: Verified case-safe SPDI left-rolling over raw lowercase reference sequences (`RawRefSeqCap` regression coverage).
+
+### WASM, CLI, Studio & Verification
+
+- **`wasm` & `examples`**: Exposed 12 C-ABI exports (`mol_analyze`, `hgvs_normalize`, `cdisc_inspect`, `csl_format`, `mavlink_verify`, `medunits_eval`, `spectra_analyze`, `cif_analyze`, `phylo_analyze`, `orbit_propagate`, `kinetics_fit`, `metrology_eval`; `0` host imports, `778.5 KiB` raw / `316.7 KiB` gzip-9 / `242.0 KiB` Brotli) and 12 CLI subcommands; guarded `f64 -> i64/u64` conversions across `orbit`, `phylo`, `mol`, and `cif`, replaced `while` wrap loops with `floor`-based wrapping + `±1e9` bounds in `orbit`, offset ECFP4 formal charge by `+16` and capped `kekulize_dfs` search budget in `mol`, fixed empty-peaks SVG guard and `PEAK TABLE` format validation in `spectra`, and upgraded spaced + compact Hermann-Mauguin crystal-system classification (all 36 cubic groups + slot-counting orthorhombic/monoclinic) in `cif`.
+- **`docs/`**: Upgraded to a 12-tab Browser WASM Studio (6×2 desktop / 3×4 mobile grid, full 8-site diamond-cubic Silicon CIF preset giving `ρ = 2.3292 g/cm³`); extended `sanitizeSvgNode` allowlist (`title`, `fill-opacity`, `stroke-opacity`, `opacity`, `transform`, `rx`, `ry`) while preserving `javascript:`/`url(` rejection so rotated Y-axis labels and translucent plot elements render cleanly under strict CSP.
+
 ## v0.1.0 (2026-12-31)
 
 Initial release of `blood-science-kit`, a multi-package Blood `v0.0.28` workspace with six zero-capability (`caps: []`) libraries, a zero-import WebAssembly C-ABI bridge, a pure-Blood CLI, benchmarks, and a client-side 6-tab Browser WASM Studio:

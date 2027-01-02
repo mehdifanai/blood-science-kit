@@ -1,0 +1,193 @@
+namespace blood_phylo
+
+test "newick_parse_support_and_quoted_labels" {
+    let t = parse_newick("('Homo sapiens':0.1,B:0.2,(C:0.3,D:0.4)92:0.15)root;")?
+    let st = tree_stats(t)
+    assert st.leaf_count == 4u64
+    assert st.labels[0u64] == "Homo sapiens"
+    assert st.labels[2u64] == "C"
+    assert std.f64.abs(st.total_branch_length - 1.15) < 1e-9
+    // Verify internal bootstrap support parsed cleanly
+    let saw_92 = false
+    for node in t.nodes {
+        if node.has_support && std.f64.abs(node.support - 92.0) < 1e-9 {
+            saw_92 = true
+        }
+    }
+    assert saw_92
+
+    // Optional trailing semicolon accepted and single-quoted escaped apostrophe works
+    let t2 = parse_newick("('A''1':0.5,B:0.5)")?
+    assert tree_stats(t2).labels[0u64] == "A'1"
+}
+
+test "newick_rejects_negative_nan_empty_and_unclosed" {
+    let bads: Vec<str> = [
+        "",
+        "   ",
+        "(A:0.1,B:-0.2);",
+        "(A:NaN,B:0.2);",
+        "(A:inf,B:0.2);",
+        "(A:0.1,B:0.2;",
+        "();",
+        "(A:0.1,);",
+        "(A:0.1,B:0.2);extra",
+        "(A:,B:0.2);",
+    ]
+    for b in bads {
+        let failed = try {
+            let _ = parse_newick(b)?
+            false
+        } catch {
+            PhyloError.SyntaxError { .. } => true
+            PhyloError.InvalidInput { .. } => true
+            PhyloError.MismatchError { .. } => true
+        }
+        assert failed
+    }
+}
+
+test "patristic_matrix_and_ultrametric_flag" {
+    let ultra = parse_newick("((A:0.2,B:0.2):0.3,(C:0.25,D:0.25):0.25);")?
+    let su = tree_stats(ultra)
+    assert su.is_ultrametric
+    assert std.f64.abs(su.root_to_tip[0u64] - 0.5) < 1e-9
+    assert std.f64.abs(su.patristic_matrix[0u64][1u64] - 0.4) < 1e-9
+    assert std.f64.abs(su.patristic_matrix[0u64][2u64] - 1.0) < 1e-9
+
+    let non_ultra = parse_newick("(A:0.1,B:0.5);")?
+    assert !tree_stats(non_ultra).is_ultrametric
+}
+
+test "robinson_foulds_identical_zero" {
+    let t1 = parse_newick("((A:0.1,B:0.2):0.3,(C:0.1,D:0.4):0.2);")?
+    let t2 = parse_newick("((D:1.0,C:0.5):0.1,(B:0.2,A:0.8):0.9);")?
+    let rf = robinson_foulds(t1, t2)?
+    assert rf.rf_distance == 0u64
+    assert rf.rf_max == 2u64
+    assert std.f64.abs(rf.rf_norm - 0.0) < 1e-12
+}
+
+test "robinson_foulds_distinct_four_taxon_quartet_two" {
+    let t1 = parse_newick("((A,B),(C,D));")?
+    let t2 = parse_newick("((A,C),(B,D));")?
+    let rf = robinson_foulds(t1, t2)?
+    assert rf.rf_distance == 2u64
+    assert rf.rf_max == 2u64
+    assert std.f64.abs(rf.rf_norm - 1.0) < 1e-12
+}
+
+test "robinson_foulds_rejects_mismatched_taxon_set" {
+    let t1 = parse_newick("((A,B),(C,D));")?
+    let t2 = parse_newick("((A,B),(C,E));")?
+    let mismatched = try {
+        let _ = robinson_foulds(t1, t2)?
+        false
+    } catch {
+        PhyloError.MismatchError { .. } => true
+        PhyloError.SyntaxError { .. } => false
+        PhyloError.InvalidInput { .. } => false
+    }
+    assert mismatched
+}
+
+test "nw_global_dna_alignment_and_cigar" {
+    let res = align_sequences("GATTACA", "GCATGCU", .Global, .Dna, -4i64, -1i64)?
+    assert res.aligned_a.len() == res.aligned_b.len()
+    assert res.aligned_len == res.aligned_a.len()
+    assert !res.cigar.is_empty()
+
+    let indel = align_sequences("ACGTACGT", "ACGTCGT", .Global, .Dna, -4i64, -1i64)?
+    assert indel.gaps == 1u64
+    assert indel.matches == 7u64
+    assert indel.cigar == "4M1D3M"
+    assert indel.score == 10i64
+}
+
+test "sw_local_dna_alignment_finds_motif" {
+    let res = align_sequences("TTTTACGTACGTAAAA", "GGGGACGTACGTCCCC", .Local, .Dna, -4i64, -1i64)?
+    assert res.aligned_a == "ACGTACGT"
+    assert res.aligned_b == "ACGTACGT"
+    assert res.score == 16i64
+    assert res.cigar == "8M"
+    assert std.f64.abs(res.identity_pct - 100.0) < 1e-9
+}
+
+test "blosum62_protein_alignment" {
+    let res = align_sequences("HEAGAWGHEE", "PAWHEAE", .Global, .Protein, -10i64, -1i64)?
+    assert res.seq_kind == .Protein
+    assert res.aligned_a.len() == res.aligned_b.len()
+    // Exact identical tryptophan/phenylalanine high BLOSUM62 score
+    let ww = align_sequences("WWW", "WWW", .Global, .Protein, -10i64, -1i64)?
+    assert ww.score == 33i64
+    assert ww.cigar == "3M"
+}
+
+test "upgma_recovers_tree_from_fasta" {
+    let fa = ">A\nACGTACGTACGTACGT\n>B\nACGTACGTACGTACGA\n>C\nTGCATGCATGCATGCA\n>D\nTGCATGCATGCATGCG\n"
+    let recs = parse_fasta(fa)?
+    assert recs.len() == 4u64
+    let tree = upgma_from_fasta(recs.view_of())?
+    let st = tree_stats(tree)
+    assert st.leaf_count == 4u64
+    assert st.is_ultrametric
+    let ref_tree = parse_newick("((A,B),(C,D));")?
+    let rf = robinson_foulds(tree, ref_tree)?
+    assert rf.rf_distance == 0u64
+}
+
+test "phylo_svg_and_json_error_guards" {
+    let out = analyze_json("{\"newick\":\"(A:0.1,B:0.2,(C:0.3,D:0.4)92:0.15)root;\"}")
+    assert out.contains("\"ok\":true")
+    assert out.contains("\"leaf_count\":4")
+    assert out.contains("<svg ")
+    assert !out.contains("style=")
+
+    let bad = analyze_json("{\"newick\":\"(A:-0.5,B:0.1);\"}")
+    assert bad.contains("\"ok\":false")
+
+    let malformed = analyze_json("{not valid json")
+    assert malformed.contains("\"ok\":false")
+
+    let xss = analyze_json("{\"newick\":\"('A<>&\\\"':0.1,B:0.2);\"}")
+    assert xss.contains("\"ok\":true")
+    assert xss.contains("&lt;&gt;&amp;")
+
+    let upgma_out = analyze_json("{\"op\":\"upgma\",\"fasta\":\">A\\nACGTACGT\\n>B\\nACGTACGA\\n>C\\nTGCATGCA\\n>D\\nTGCATGCG\\n\"}")
+    assert upgma_out.contains("\"ok\":true")
+    assert upgma_out.contains("\"is_ultrametric\":true")
+}
+
+test "verify_property_patristic_symmetry_and_rf_self_zero" {
+    let trees: Vec<str> = [
+        "(A:0.1,B:0.2);",
+        "((A:0.1,B:0.2):0.3,C:0.4);",
+        "((A:0.1,B:0.1):0.2,(C:0.3,D:0.2):0.1);",
+        "(((A:0.1,B:0.2):0.15,C:0.3):0.2,(D:0.25,E:0.25):0.1);",
+    ]
+    verify.property(.{ seed: 202701u64, trials: 60u64, name: "phylo_patristic_sym_and_rf_self_zero" }) { mut t =>
+        let nwk = trees[t.pick(trees.len())]
+        let tr = parse_newick(nwk) catch {
+            PhyloError.SyntaxError { .. } => return false
+            PhyloError.InvalidInput { .. } => return false
+            PhyloError.MismatchError { .. } => return false
+        }
+        let st = tree_stats(tr)
+        let k = st.leaf_count
+        for i in 0u64..k {
+            if std.f64.abs(st.patristic_matrix[i][i]) > 1e-12 { return false }
+            for j in 0u64..k {
+                if std.f64.abs(st.patristic_matrix[i][j] - st.patristic_matrix[j][i]) > 1e-12 {
+                    return false
+                }
+                if st.patristic_matrix[i][j] < -1e-12 { return false }
+            }
+        }
+        let rf = robinson_foulds(tr, tr) catch {
+            PhyloError.SyntaxError { .. } => return false
+            PhyloError.InvalidInput { .. } => return false
+            PhyloError.MismatchError { .. } => return false
+        }
+        rf.rf_distance == 0u64
+    }
+}
