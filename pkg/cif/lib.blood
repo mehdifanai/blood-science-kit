@@ -194,6 +194,73 @@ pub fn crystal_system_from_it(it_num: u64) -> str fails { CifError } {
     else { fail .InvalidCell { detail: "International Tables space group number $it_num out of range 1..=230" } }
 }
 
+/// Classify crystal system from a Hermann-Mauguin space-group symbol when IT number is absent.
+pub fn crystal_system_from_hm(hm: str) -> str {
+    let raw = hm.trim()
+    if raw.is_empty() { return "unknown" }
+    // Strip spaces, quotes, and underscores; preserve case for lattice centering letter check.
+    let compact: str = ""
+    let n_tokens: u64 = 0u64
+    let in_tok = false
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b == 32u8 || b == 9u8 || b == 39u8 || b == 34u8 || b == 95u8 {
+            in_tok = false
+        } else {
+            if !in_tok {
+                n_tokens += 1u64
+                in_tok = true
+            }
+            if b < 128u8 {
+                std.text.push_byte(mut compact, b)
+            }
+        }
+    }
+    if compact.len() < 2u64 { return "unknown" }
+    let first = compact.byte(0u64)
+    let is_lattice = first == 80u8 || first == 65u8 || first == 66u8 || first == 67u8
+        || first == 73u8 || first == 70u8 || first == 82u8
+    let body = if is_lattice { compact[1u64..compact.len()].clone() } else { compact.clone() }
+    let bl = std.text.ascii_lower_str(body)
+    if bl.is_empty() { return "unknown" }
+
+    // Count key symmetry digits/glide/mirror characters in the body.
+    let has_6 = false
+    let has_4 = false
+    let has_3 = false
+    let has_3_in_secondary = false
+    let axis_ops: u64 = 0u64
+    let seen_first_sym = false
+    for i in 0u64..bl.len() {
+        let c = bl.byte(i)
+        if c == 54u8 { has_6 = true }
+        if c == 52u8 { has_4 = true }
+        if c == 51u8 {
+            has_3 = true
+            if seen_first_sym { has_3_in_secondary = true }
+        }
+        if c == 50u8 || c == 109u8 || c == 97u8 || c == 98u8 || c == 99u8 || c == 110u8 || c == 100u8 || c == 101u8 {
+            axis_ops += 1u64
+        }
+        if (c >= 49u8 && c <= 54u8) || c == 109u8 || c == 97u8 || c == 98u8 || c == 99u8 || c == 110u8 || c == 100u8 || c == 101u8 {
+            seen_first_sym = true
+        }
+    }
+    // Check cubic first: 3 appears as secondary axis (e.g. Fd-3m, Pm-3m, P23, Pa-3, Ia-3d).
+    if has_3_in_secondary && bl.len() >= 2u64 {
+        let b0 = bl.byte(0u64)
+        let is_hex_or_trig_3 = b0 == 54u8 || b0 == 51u8 || (b0 == 45u8 && bl.len() >= 2u64 && (bl.byte(1u64) == 54u8 || bl.byte(1u64) == 51u8))
+        if !is_hex_or_trig_3 { return "cubic" }
+    }
+    if has_6 { return "hexagonal" }
+    if has_3 || first == 82u8 { return "trigonal" }
+    if has_4 { return "tetragonal" }
+    if bl == "1" || bl == "-1" { return "triclinic" }
+    if n_tokens >= 4u64 || axis_ops >= 3u64 { return "orthorhombic" }
+    if axis_ops >= 1u64 { return "monoclinic" }
+    "unknown"
+}
+
 /// Parse a numeric CIF token stripping optional parenthesized standard uncertainty (e.g. `5.4309(2)` -> value `5.4309`, su `0.0002`).
 pub fn parse_cell_value(raw: str) -> CellValue fails { CifError } {
     let s = raw.trim()
@@ -591,7 +658,7 @@ pub fn cell_formula_and_density(atoms: [AtomSite], vol_ang3: f64) -> (str, f64) 
         if cnt <= 0.0 { continue }
         form.push(k)
         let rounded = std.f64.round(cnt)
-        if std.f64.abs(cnt - rounded) < 1e-3 {
+        if rounded >= 0.0 && rounded < 1.0e9 && std.f64.abs(cnt - rounded) < 1e-3 {
             let ri = rounded.to_u64()
             if ri > 1u64 { form.push("$ri") }
         } else {
@@ -685,6 +752,9 @@ pub fn parse_cif(raw: str) -> CifData fails { CifError } {
                     fail .SyntaxError { detail: "truncated CIF loop_ row" }
                 }
                 if is_atom_loop {
+                    if atoms.len() >= 4096u64 {
+                        fail .InvalidCell { detail: "CIF atom site count exceeds 4096-site limit" }
+                    }
                     let lbl = if col_lbl >= 0i64 { toks[i + col_lbl.to_u64()].clone() } else { "A${atoms.len() + 1u64}" }
                     let raw_sym = if col_sym >= 0i64 && toks[i + col_sym.to_u64()] != "?" && toks[i + col_sym.to_u64()] != "." {
                         toks[i + col_sym.to_u64()].clone()
@@ -703,8 +773,8 @@ pub fn parse_cif(raw: str) -> CifData fails { CifError } {
                         let ot = toks[i + col_occ.to_u64()]
                         if ot != "?" && ot != "." {
                             occ = parse_cell_value(ot)?.value
-                            if occ < 0.0 || !std.f64.is_finite(occ) {
-                                fail .InvalidCell { detail: "atom site occupancy must be finite and non-negative" }
+                            if !std.f64.is_finite(occ) || occ < 0.0 || occ > 100.0 {
+                                fail .InvalidCell { detail: "atom site occupancy must be finite and in [0, 100]" }
                             }
                         }
                     }
@@ -798,7 +868,11 @@ pub fn parse_cif(raw: str) -> CifData fails { CifError } {
     let _ = has_be
     let _ = has_ga
     let _ = validate_cell(cell)?
-    let crys = crystal_system_from_it(sg_it)?
+    let crys = if sg_it > 0u64 {
+        crystal_system_from_it(sg_it)?
+    } else {
+        crystal_system_from_hm(sg_hm)
+    }
     CifData {
         block_name: block_name,
         cell: cell,

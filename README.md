@@ -6,7 +6,7 @@
   <img src="docs/assets/logo-dark.svg" alt="blood-science-kit" width="440" />
 </picture>
 
-A multi-package pure-[Blood](https://blood-lang.org) (`v0.0.28`) workspace bundling **twelve zero-capability (`caps: []`) libraries** for cheminformatics & stoichiometry, genomics, clinical trial data standards, scholarly citations & BibTeX, MAVLink safety verification, unit-safe clinical calculations, spectroscopy, crystallography, phylogenetics, astrodynamics, enzyme/dose-response kinetics, and metrology/thermodynamics — plus a native CLI and a single **`0`-import WebAssembly module (`240.2 KiB` Brotli)**.
+A multi-package pure-[Blood](https://blood-lang.org) (`v0.0.28`) workspace bundling **twelve zero-capability (`caps: []`) libraries** for cheminformatics & stoichiometry, genomics, clinical trial data standards, scholarly citations & BibTeX, MAVLink safety verification, unit-safe clinical calculations, spectroscopy, crystallography, phylogenetics, astrodynamics, enzyme/dose-response kinetics, and metrology/thermodynamics — plus a native CLI and a single **`0`-import WebAssembly module (`240.9 KiB` Brotli)**.
 
 [Live WASM Studio](https://mehdifanai.github.io/blood-science-kit/) · [Packages](#packages) · [Benchmarks](#benchmarks) · [Architecture](docs/ARCHITECTURE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
@@ -55,7 +55,7 @@ Additional workspace members:
 
 Measured on **`Windows x64`** with Blood `0.0.28` and Node.js `v24.24.0` (1,000 iterations). Zero `.wasm` binaries are committed to Git; GitHub Pages and CI build fresh modules from source. Full methodology and core-math-only Node.js/Python peer sanity numbers live in [bench/README.md](bench/README.md).
 
-- **Combined 12-package 0-import WASM (`--opt z --lto full`):** `771.1 KiB` raw (`789,603 B`) · `313.9 KiB` gzip-9 (`321,383 B`) · **`240.2 KiB` Brotli (`245,966 B`)**
+- **Combined 12-package 0-import WASM (`--opt z --lto full`):** `774.6 KiB` raw (`793,233 B`) · `315.3 KiB` gzip-9 (`322,875 B`) · **`240.9 KiB` Brotli (`246,724 B`)**
 
 | Export | Synthetic Workload | Blood WASM µs/op | Blood WASM ops/s | Native CLI (spawn + stdio) |
 | --- | --- | ---: | ---: | ---: |

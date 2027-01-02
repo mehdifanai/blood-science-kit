@@ -865,6 +865,10 @@ pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
             write_err(mut out, "gap penalties must be finite")
             return
         }
+        if go_f < -10000.0 || go_f > 0.0 || ge_f < -10000.0 || ge_f > 0.0 {
+            write_err(mut out, "gap penalties must be in [-10000, 0]")
+            return
+        }
         let res = align_sequences(sa, sb, mode, kind, go_f.to_i64(), ge_f.to_i64()) catch {
             e => { write_err(mut out, phylo_err_msg(e)); return }
         }

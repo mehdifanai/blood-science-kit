@@ -2,7 +2,7 @@
 /**
  * Verifies the freestanding zero-import WASM module (`blood_science_kit.wasm`):
  *   - Asserts `WebAssembly.Module.imports(mod).length === 0`
- *   - Verifies all 6 C-ABI exports exist
+ *   - Verifies all 12 C-ABI exports exist
  *   - Tests valid, error, UTF-8, and forced small-buffer resize (-required_len) paths
  *   - Prints raw, gzip (level 9), and brotli sizes
  */
@@ -425,6 +425,10 @@ const checks = [
   ["metrology_iapws_boiling_point", metIapws.data.ok === true && Math.abs(metIapws.data.p_sat_kpa - 101.325) < 0.1],
   ["metrology_gum_formatted", metGum.data.ok === true && metGum.data.expanded_u > 0 && typeof metGum.data.formatted === "string"],
   ["metrology_gum_non_psd_rejected", metNonPsd.data.ok === false],
+  ["orbit_tiny_step_no_trap", callExport("orbit_propagate", { tle: "ISS (SYNTHETIC)\n1 25544U 98067A   26365.50000000  .00016717  00000-0  29808-3 0  9995\n2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.72125391563537", verify_checksum: false, duration_min: 100, step_min: 1e-30 }).data.ok === true],
+  ["phylo_huge_gap_penalty_rejected", callExport("phylo_analyze", { op: "align", seq_a: "ACGT", seq_b: "ACGT", gap_open: -1e30, gap_extend: -1 }).data.ok === false],
+  ["mol_huge_product_idx_rejected", callExport("mol_analyze", { reaction: "FeS2 + O2 -> Fe2O3 + SO2", desired_product_index: 1e30 }).data.ok === false],
+  ["cif_huge_occupancy_rejected", callExport("cif_analyze", { cif: "data_x\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 5\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\nSi1 Si 0 0 0 1e30\n" }).data.ok === false],
 ];
 
 const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);

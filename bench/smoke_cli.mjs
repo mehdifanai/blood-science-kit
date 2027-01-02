@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Smoke-tests all 6 subcommands of the native `science_kit_cli` binary via stdin and file input.
+ * Smoke-tests all 12 subcommands of the native `science_kit_cli` binary via stdin and file input.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";

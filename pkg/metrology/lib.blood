@@ -266,6 +266,9 @@ pub fn gum_propagate(
     if n == 0u64 {
         fail .InvalidInput { detail: "inputs must contain at least one component" }
     }
+    if n > 64u64 {
+        fail .InvalidInput { detail: "GUM inputs length must be <= 64" }
+    }
     for inp in inputs {
         if !std.f64.is_finite(inp.c) {
             fail .InvalidInput { detail: "sensitivity coefficient c must be finite" }

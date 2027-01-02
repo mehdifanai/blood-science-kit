@@ -587,9 +587,9 @@ pub fn propagate_track(
         fail .InvalidElement { detail: "step_min must be > 0" }
     }
     let eff_step = step_min
-    let est_pts = if duration_min == 0.0 { 1u64 } else { (duration_min / eff_step).to_u64() + 1u64 }
-    if est_pts > MAX_TRACK_POINTS {
-        eff_step = duration_min / (MAX_TRACK_POINTS - 1u64).to_f64()
+    let max_span_steps = (MAX_TRACK_POINTS - 1u64).to_f64()
+    if duration_min > 0.0 && duration_min / eff_step > max_span_steps {
+        eff_step = duration_min / max_span_steps
     }
     let jd0 = epoch_to_jd(tle.epoch_year, tle.epoch_day)
     let inc_rad = tle.inc_deg * DEG_TO_RAD

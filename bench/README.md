@@ -14,11 +14,11 @@ node bench/verify_wasm.mjs .blood-db/blood_science_kit.wasm
 | Metric | Bytes | KiB |
 | --- | ---: | ---: |
 | Host imports | `0` | — |
-| Raw `.wasm` (all 12 packages) | `789,603` | `771.1` |
-| Gzip (level 9) | `321,383` | `313.9` |
-| Brotli | `245,966` | `240.2` |
+| Raw `.wasm` (all 12 packages) | `793,233` | `774.6` |
+| Gzip (level 9) | `322,875` | `315.3` |
+| Brotli | `246,724` | `240.9` |
 
-`verify_wasm.mjs` passed **`69/69`** assertions across all 12 C-ABI exports (including all `v0.1.0` hardening checks plus degree-2 `[n+]1ccccc1` and anionic `[p-]1cccc1` kekulization, `FeS2 + O2` reaction balancing & limiting reagent, `CuSO4*5H2O` hydrate parsing, BibTeX import/export with LaTeX diacritics, JCAMP-DX/MGF neutral-loss/cosine/SVG, CIF 1.1 metric-tensor/XRD/density/SVG, Newick/RF/FASTA BLOSUM62/SVG, TLE Kepler+J2 ground track/pass/SVG, Michaelis-Menten/4PL Hill/Arrhenius LM fits/SVG, CODATA 2022/GUM Cholesky/IAPWS-95/Peng-Robinson/psychrometrics, and forced 16-byte buffer resize via negative `-required_len` returns).
+`verify_wasm.mjs` passed **`73/73`** assertions across all 12 C-ABI exports (including all `v0.1.0` hardening checks plus degree-2 `[n+]1ccccc1` and anionic `[p-]1cccc1` kekulization, `FeS2 + O2` reaction balancing & limiting reagent, `CuSO4*5H2O` hydrate parsing, BibTeX import/export with LaTeX diacritics, JCAMP-DX/MGF neutral-loss/cosine/SVG, CIF 1.1 metric-tensor/XRD/density/SVG, Newick/RF/FASTA BLOSUM62/SVG, TLE Kepler+J2 ground track/pass/SVG, Michaelis-Menten/4PL Hill/Arrhenius LM fits/SVG, CODATA 2022/GUM Cholesky/IAPWS-95/Peng-Robinson/psychrometrics, 4 untrusted-JSON `f64 -> int` overflow guards, and forced 16-byte buffer resize via negative `-required_len` returns).
 
 ## Blood WASM Steady-State (`bench/bench_suite.mjs`, 1,000 iterations)
 

@@ -252,8 +252,18 @@ pub fn parse_jcamp(raw: str) -> Spectrum fails { SpectraError } {
             let x0 = parse_f64_strict(toks[0u64], "XYDATA x")?
             let step = if has_deltax { deltax } else { 1.0 }
             for ti in 1u64..toks.len() {
+                if raw_x.len() >= 65536u64 {
+                    fail .InvalidInput { detail: "JCAMP-DX XYDATA exceeds 65536-point limit" }
+                }
                 let yv = parse_f64_strict(toks[ti], "XYDATA y")? * yfactor
-                let xv = (x0 + (ti - 1u64).to_f64() * step) * xfactor
+                let xv = if has_deltax {
+                    x0 * xfactor + (ti - 1u64).to_f64() * step
+                } else {
+                    (x0 + (ti - 1u64).to_f64()) * xfactor
+                }
+                if !std.f64.is_finite(xv) || !std.f64.is_finite(yv) {
+                    fail .InvalidInput { detail: "JCAMP-DX XYDATA value overflowed to non-finite float" }
+                }
                 raw_x.push(xv)
                 raw_y.push(yv)
             }
@@ -265,8 +275,14 @@ pub fn parse_jcamp(raw: str) -> Spectrum fails { SpectraError } {
             }
             let ti: u64 = 0u64
             while ti < toks.len() {
+                if peaks.len() >= 65536u64 {
+                    fail .InvalidInput { detail: "JCAMP-DX PEAK TABLE exceeds 65536-peak limit" }
+                }
                 let xv = parse_f64_strict(toks[ti], "PEAK TABLE x")? * xfactor
                 let yv = parse_f64_strict(toks[ti + 1u64], "PEAK TABLE y")? * yfactor
+                if !std.f64.is_finite(xv) || !std.f64.is_finite(yv) {
+                    fail .InvalidInput { detail: "JCAMP-DX PEAK TABLE value overflowed to non-finite float" }
+                }
                 if yv < 0.0 {
                     fail .InvalidInput { detail: "peak intensity cannot be negative" }
                 }
@@ -320,10 +336,18 @@ priv fn parse_mgf_charge(raw: str) -> i64 {
     if s.is_empty() { return 0i64 }
     let sign: i64 = 1i64
     let digits: str = ""
+    let started = false
     for i in 0u64..s.len() {
         let b = s.byte(i)
-        if b == 45u8 { sign = -1i64 }
-        else if b >= 48u8 && b <= 57u8 { std.text.push_byte(mut digits, b) }
+        if b == 45u8 {
+            sign = -1i64
+            if started { break }
+        } else if b >= 48u8 && b <= 57u8 {
+            started = true
+            std.text.push_byte(mut digits, b)
+        } else if started {
+            break
+        }
     }
     if digits.is_empty() { return 0i64 }
     let mag = std.num.parse_u64(digits) catch {

@@ -1612,13 +1612,13 @@ pub fn analyze_json_into(input: [u8], mut out: std.bytes.Bytes) {
         std.json.Bad { .. } => { write_err(mut out, "invalid reactant_grams array"); return }
     }
     let dp_idx_f = c.f64_or("desired_product_index", 0.0) catch {
-        std.json.Bad { .. } => 0.0
+        std.json.Bad { .. } => { write_err(mut out, "invalid desired_product_index"); return }
     }
-    let dp_idx: u64 = if std.f64.is_finite(dp_idx_f) && dp_idx_f >= 0.0 {
-        dp_idx_f.to_u64()
-    } else {
-        0u64
+    if !std.f64.is_finite(dp_idx_f) || dp_idx_f < 0.0 || dp_idx_f > 32.0 {
+        write_err(mut out, "desired_product_index must be in 0..=32")
+        return
     }
+    let dp_idx: u64 = dp_idx_f.to_u64()
 
     if mol_opt is .None && smi_opt is .None {
         if rxn_opt is .Some(rxn_s) {

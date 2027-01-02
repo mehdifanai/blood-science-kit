@@ -2,7 +2,7 @@
 
 ## v0.2.0 (2027-01-02)
 
-Expanded `blood-science-kit` from **6 to 12 zero-capability (`caps: []`) pure-Blood (`v0.0.28`) scientific libraries**, upgraded `blood_mol`, `blood_csl`, and `blood_hgvs`, wired all 12 C-ABI WASM exports (`0` host imports) and CLI subcommands, and launched the 12-tab Browser WASM Studio (`121/121` Blood tests, `0` lint findings, `69/69` WASM assertions, `15/15` CLI smoke checks).
+Expanded `blood-science-kit` from **6 to 12 zero-capability (`caps: []`) pure-Blood (`v0.0.28`) scientific libraries**, upgraded `blood_mol`, `blood_csl`, and `blood_hgvs`, wired all 12 C-ABI WASM exports (`0` host imports) and CLI subcommands, and launched the 12-tab Browser WASM Studio (`121/121` Blood tests, `0` lint findings, `73/73` WASM assertions, `15/15` CLI smoke checks).
 
 ### New Zero-Capability Packages (`caps: []`)
 
@@ -21,8 +21,8 @@ Expanded `blood-science-kit` from **6 to 12 zero-capability (`caps: []`) pure-Bl
 
 ### WASM, CLI, Studio & Verification
 
-- **`wasm` & `examples`**: Exposed 12 C-ABI exports (`mol_analyze`, `hgvs_normalize`, `cdisc_inspect`, `csl_format`, `mavlink_verify`, `medunits_eval`, `spectra_analyze`, `cif_analyze`, `phylo_analyze`, `orbit_propagate`, `kinetics_fit`, `metrology_eval`; `0` host imports, `771.1 KiB` raw / `313.9 KiB` gzip-9 / `240.2 KiB` Brotli) and 12 CLI subcommands.
-- **`docs/`**: Upgraded to a 12-tab Browser WASM Studio; extended `sanitizeSvgNode` allowlist (`title`, `fill-opacity`, `stroke-opacity`, `opacity`, `transform`, `rx`, `ry`) while preserving `javascript:`/`url(` rejection so rotated Y-axis labels and translucent plot elements render cleanly under strict CSP.
+- **`wasm` & `examples`**: Exposed 12 C-ABI exports (`mol_analyze`, `hgvs_normalize`, `cdisc_inspect`, `csl_format`, `mavlink_verify`, `medunits_eval`, `spectra_analyze`, `cif_analyze`, `phylo_analyze`, `orbit_propagate`, `kinetics_fit`, `metrology_eval`; `0` host imports, `774.6 KiB` raw / `315.3 KiB` gzip-9 / `240.9 KiB` Brotli) and 12 CLI subcommands; guarded `f64 -> i64/u64` conversions across `orbit`, `phylo`, `mol`, and `cif` against untrusted-JSON WASM traps.
+- **`docs/`**: Upgraded to a 12-tab Browser WASM Studio (6×2 desktop / 3×4 mobile grid, full 8-site diamond-cubic Silicon CIF preset giving `ρ = 2.3292 g/cm³`); extended `sanitizeSvgNode` allowlist (`title`, `fill-opacity`, `stroke-opacity`, `opacity`, `transform`, `rx`, `ry`) while preserving `javascript:`/`url(` rejection so rotated Y-axis labels and translucent plot elements render cleanly under strict CSP.
 
 ## v0.1.0 (2026-12-31)
 

@@ -333,7 +333,7 @@ const TABS = [
       {
         name: "Cubic Silicon (Fd-3m)",
         payload: {
-          cif: "data_silicon\n_cell_length_a 5.4309(2)\n_cell_length_b 5.4309(2)\n_cell_length_c 5.4309(2)\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_symmetry_space_group_name_H-M 'F d -3 m'\n_symmetry_Int_Tables_number 227\n_cell_formula_units_Z 8\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nSi1 Si 0.0 0.0 0.0\nSi2 Si 0.25 0.25 0.25\n",
+          cif: "data_silicon\n_cell_length_a 5.4309(2)\n_cell_length_b 5.4309(2)\n_cell_length_c 5.4309(2)\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_symmetry_space_group_name_H-M 'F d -3 m'\n_symmetry_Int_Tables_number 227\n_cell_formula_units_Z 8\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\nSi1 Si 0.0 0.0 0.0 1.0\nSi2 Si 0.0 0.5 0.5 1.0\nSi3 Si 0.5 0.0 0.5 1.0\nSi4 Si 0.5 0.5 0.0 1.0\nSi5 Si 0.25 0.25 0.25 1.0\nSi6 Si 0.25 0.75 0.75 1.0\nSi7 Si 0.75 0.25 0.75 1.0\nSi8 Si 0.75 0.75 0.25 1.0\n",
           cutoff_angstrom: 2.6,
         },
       },
